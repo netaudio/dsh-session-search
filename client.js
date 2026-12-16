@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v15-20261216'
+    const PLUGIN_VERSION = 'v16-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     // Search pages are smaller than expansion pages: hits surface fast and
     // expansion still gets its +-2 context window from the loaded entry.
@@ -270,24 +270,21 @@ window.__ModuleLoader__.load({
         const sessions = ctx.get('sessions')
         const ids = []
         let hostSearchFailed = false
-        onNotice?.(`gen=${gen} calling host search…`)
-        try {
-          // Race the host RPC against a timeout: a hung RPC must never block
-          // the local scan path. A timeout is NOT "no matches" — the SQLite
-          // index cold-starts on first search, so fall back to local loading.
-          let timedOut = false
-          const result = await Promise.race([
-            sessions.search(query, signal),
-            new Promise((resolve) => window.setTimeout(() => { timedOut = true; resolve(undefined) }, 8000)),
-          ])
-          if (timedOut) hostSearchFailed = true
-          if (result?.ok && result.value) {
-            for (const item of result.value.items) ids.push(item.sessionId)
+        // Host search runs concurrently with everything below: the current
+        // session's hits must never wait for the RPC round-trip.
+        const hostSearchPromise = (async () => {
+          try {
+            const result = await Promise.race([
+              sessions.search(query, signal),
+              new Promise((resolve) => window.setTimeout(() => resolve(undefined), 8000)),
+            ])
+            if (result?.ok && result.value) {
+              for (const item of result.value.items) if (!ids.includes(item.sessionId)) ids.push(item.sessionId)
+            }
+          } catch (error) {
+            if (!isAbortError(error)) hostSearchFailed = true
           }
-        } catch (error) {
-          if (!isAbortError(error)) hostSearchFailed = true
-        }
-        onNotice?.(`gen=${gen} rpc done ids=${ids.length} hostFailed=${hostSearchFailed}`)
+        })()
         // Cross-workspace candidates (opt-in): every registered Workspace's
         // sessionIds, so search covers sessions from all workspaces.
         if (crossWorkspace) {
@@ -304,27 +301,6 @@ window.__ModuleLoader__.load({
         }
         const current = currentSessionId(ctx)
         if (current !== null && !ids.includes(current)) ids.unshift(current)
-        if (ids.length > MAX_CANDIDATES) ids.length = MAX_CANDIDATES
-        if (hostSearchFailed) {
-          // Resilience: scan every visible Session's cached index directly.
-          const byId = sessions.list?.getSnapshot?.()?.byId ?? {}
-          const visible = Object.values(byId)
-            .filter(row => row.header?.origin !== 'subagent' && row.header?.origin !== 'side')
-            .map(row => row.id)
-          for (const id of visible.slice(0, FALLBACK_SESSION_LIMIT)) if (!ids.includes(id)) ids.push(id)
-          if (crossWorkspace) {
-            try {
-              const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
-              for (const workspace of workspaces) {
-                for (const sessionId of workspace.sessionIds ?? []) {
-                  if (!ids.includes(sessionId)) ids.push(sessionId)
-                }
-              }
-            } catch (error) {
-              console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
-            }
-          }
-        }
         onNotice?.(`gen=${gen} candidates=${ids.length} scanning local…`)
         const results = []
         const debug = { ids, hostSearchFailed, loaded: {} }
@@ -338,21 +314,51 @@ window.__ModuleLoader__.load({
           }
           return true
         }
-        // Phase 1: sessions already in the local index (usually the current one,
-        // which the conversation UI has already loaded) — instant, zero network.
+        // Phase 1: sessions already in the local index (usually the current
+        // one, which the conversation UI has already loaded) — instant.
         const missing = []
         for (const sessionId of ids) {
           if (signal.aborted || gen !== generation) {
+            hostSearchPromise.catch(() => {})
             return { ok: true, value: { items: ids, result: results, generation: gen } }
           }
           const entry = index.get(sessionId)
           if (entry === undefined) missing.push(sessionId)
           else if (!collect(entry, sessionId)) {
+            hostSearchPromise.catch(() => {})
             return { ok: true, value: { items: ids, result: results, generation: gen } }
           }
         }
-        // Phase 2: load missing sessions in small batches so a burst of keystrokes
-        // cannot pile up dozens of concurrent streaming loads. Results publish
+        // Merge host search candidates (arrived while phase 1 ran).
+        await hostSearchPromise.catch(() => {})
+        if (signal.aborted || gen !== generation) {
+          return { ok: true, value: { items: ids, result: results, generation: gen } }
+        }
+        for (const sessionId of ids) {
+          if (index.get(sessionId) === undefined && !missing.includes(sessionId)) missing.push(sessionId)
+        }
+        if (hostSearchFailed) {
+          // Resilience: scan every visible Session's cached index directly.
+          const byId = sessions.list?.getSnapshot?.()?.byId ?? {}
+          const visible = Object.values(byId)
+            .filter(row => row.header?.origin !== 'subagent' && row.header?.origin !== 'side')
+            .map(row => row.id)
+          for (const id of visible.slice(0, FALLBACK_SESSION_LIMIT)) if (!ids.includes(id) && !missing.includes(id)) missing.push(id)
+          if (crossWorkspace) {
+            try {
+              const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+              for (const workspace of workspaces) {
+                for (const sessionId of workspace.sessionIds ?? []) {
+                  if (!ids.includes(sessionId) && !missing.includes(sessionId)) missing.push(sessionId)
+                }
+              }
+            } catch (error) {
+              console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
+            }
+          }
+        }
+        if (ids.length > MAX_CANDIDATES) ids.length = MAX_CANDIDATES
+        // Phase 2: load missing sessions in small batches; results publish
         // progressively: the current session's hits appear first, others follow.
         if (missing.length > 0) onNotice?.(`gen=${gen} loading ${missing.length} session(s)…`)
         for (let i = 0; i < missing.length; i += LOAD_CONCURRENCY) {
