@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v12-20261216'
+    const PLUGIN_VERSION = 'v14-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
@@ -238,7 +238,11 @@ window.__ModuleLoader__.load({
         if (beforeSeq !== undefined) request.beforeSeq = beforeSeq
         const response = await remote.session.page(request, signal)
         if (signal.aborted) break
-        // Browser RPC results arrive as { ok, value } envelopes.
+        // Browser RPC results arrive as { ok, value } envelopes; a failure
+        // envelope must surface, not silently read as zero records.
+        if (response && response.ok === false) {
+          throw new Error(response.error?.message ?? 'session page failed')
+        }
         const page = response?.value ?? response
         const before = messages.length
         pushRecords(page.records)
@@ -266,11 +270,14 @@ window.__ModuleLoader__.load({
         onNotice?.(`gen=${gen} calling host search…`)
         try {
           // Race the host RPC against a timeout: a hung RPC must never block
-          // the local scan path from running.
+          // the local scan path. A timeout is NOT "no matches" — the SQLite
+          // index cold-starts on first search, so fall back to local loading.
+          let timedOut = false
           const result = await Promise.race([
             sessions.search(query, signal),
-            new Promise((resolve) => window.setTimeout(() => resolve(undefined), 3000)),
+            new Promise((resolve) => window.setTimeout(() => { timedOut = true; resolve(undefined) }, 8000)),
           ])
+          if (timedOut) hostSearchFailed = true
           if (result?.ok && result.value) {
             for (const item of result.value.items) ids.push(item.sessionId)
           }
@@ -302,6 +309,18 @@ window.__ModuleLoader__.load({
             .filter(row => row.header?.origin !== 'subagent' && row.header?.origin !== 'side')
             .map(row => row.id)
           for (const id of visible.slice(0, FALLBACK_SESSION_LIMIT)) if (!ids.includes(id)) ids.push(id)
+          if (crossWorkspace) {
+            try {
+              const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+              for (const workspace of workspaces) {
+                for (const sessionId of workspace.sessionIds ?? []) {
+                  if (!ids.includes(sessionId)) ids.push(sessionId)
+                }
+              }
+            } catch (error) {
+              console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
+            }
+          }
         }
         onNotice?.(`gen=${gen} candidates=${ids.length} scanning local…`)
         const results = []
