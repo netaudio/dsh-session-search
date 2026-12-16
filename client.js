@@ -15,9 +15,9 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v10-20261216'
+    const PLUGIN_VERSION = 'v11-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
-    const MAX_CANDIDATES = 20
+    const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
     const DEBOUNCE_MS = 250
     const LOAD_CONCURRENCY = 4
@@ -276,6 +276,18 @@ window.__ModuleLoader__.load({
           if (!isAbortError(error)) hostSearchFailed = true
         }
         onNotice?.(`gen=${gen} rpc done ids=${ids.length} hostFailed=${hostSearchFailed}`)
+        // Cross-workspace candidates: every registered Workspace's sessionIds,
+        // so search covers sessions from all workspaces, not just the current one.
+        try {
+          const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+          for (const workspace of workspaces) {
+            for (const sessionId of workspace.sessionIds ?? []) {
+              if (!ids.includes(sessionId)) ids.push(sessionId)
+            }
+          }
+        } catch (error) {
+          console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
+        }
         const current = currentSessionId(ctx)
         if (current !== null && !ids.includes(current)) ids.unshift(current)
         if (ids.length > MAX_CANDIDATES) ids.length = MAX_CANDIDATES
@@ -650,7 +662,7 @@ window.__ModuleLoader__.load({
     let controller = null
 
     return {
-      inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote', 'remote.session'],
+      inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote', 'remote.session', 'workspaces'],
       apply(ctx) {
         const store = createStore({
           open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null,
