@@ -14,14 +14,16 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v22-20261216'
+    const PLUGIN_VERSION = 'v23-20261216'
     const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
     const DEBOUNCE_MS = 250
     const LOAD_CONCURRENCY = 4
     const SNIPPET_PAD = 48
     const JPOLL_MS = 120
-    const JPOLL_LIMIT_MS = 4000
+    // A hit outside the loaded window needs loadThrough to page history in first;
+    // allow enough time for that jump before declaring the node unreachable.
+    const JPOLL_LIMIT_MS = 12000
 
     /** Runtime dictionaries (locale JSON files carry the display metadata). */
     const dictionaries = {
@@ -212,34 +214,97 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Collapse whitespace and strip Markdown syntax so the searchable source
+     * text can be compared with the post-render DOM textContent. */
+    function normalizeForMatch(text) {
+      return (text ?? '')
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/`{1,3}/g, '')
+        .replace(/[*_~]+/g, '')
+        .replace(/^#{1,6}[ \t]+/gm, '')
+        .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+        .replace(/^[ \t]>[ \t]?/gm, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    }
+
+    /** Escape a value for use inside a double-quoted attribute selector. */
+    function attrValue(value) {
+      return String(value).replace(/[\\"]/g, match => `\\${match}`)
+    }
+
+    /** One in-flight jump at a time; a new jump cancels the previous poll. */
+    let activeJumpTimer = null
+
+    /** Reveal a node whose subtree (or an ancestor row) is collapsed behind
+     * `hidden="until-found"`; the Chat viewport listens for beforematch to lay
+     * the region out so it becomes scrollable (mirrors the Inspector reveal). */
+    function revealNode(node) {
+      const hidden = []
+      for (let el = node; el !== null; el = el.parentElement) {
+        if (typeof el.getAttribute === 'function' && el.getAttribute('hidden') === 'until-found') hidden.push(el)
+      }
+      node.dispatchEvent(new Event('beforematch'))
+      for (const el of hidden.reverse()) el.dispatchEvent(new Event('beforematch'))
+    }
+
     /** Scroll the conversation to the rendered node carrying one message.
-     * Conversation node keys are business ids (message ids), not event seqs,
-     * so match the rendered node by text as well as by key. */
-    function jumpToMessage(message, onMissing) {
+     * The Chat flow is turn-aware and pages history lazily, so a hit outside the
+     * loaded window is not in the DOM yet: first ask the session's own jump
+     * loader (`sessions.binding(id).session.loadThrough(seq)`) to page history
+     * until the window covers the hit, then locate the node by its exact engine
+     * key (derived on the Host from a user message id / an assistant turn:step)
+     * with a Markdown-normalized text fallback, revealing any until-found row
+     * before scrolling. */
+    function jumpToMessage(sessionId, message, nodeKey, onMissing) {
+      if (activeJumpTimer !== null) window.clearInterval(activeJumpTimer)
       const started = Date.now()
-      const seq = message.seq
-      const normalized = message.text.replace(/\s+/g, ' ').trim()
-      // Distinctive needle: leading 80 chars (whole text when short).
-      const needle = normalized.length > 80 ? normalized.slice(0, 80) : normalized
+      const normalized = normalizeForMatch(message?.text)
+      const needle = normalized.length > 60 ? normalized.slice(0, 60) : normalized
+      const seq = Number.isSafeInteger(message?.seq) ? message.seq : null
+      let paged = false
+      const requestPaging = () => {
+        if (paged || seq === null) return
+        try {
+          const session = pluginCtx?.get?.('sessions')?.binding?.(sessionId)?.session
+          if (session !== undefined && typeof session.loadThrough === 'function') {
+            paged = true
+            session.loadThrough(seq).catch(() => {})
+          }
+        } catch (error) {
+          // The binding is not current until the session switch settles; retry next tick.
+        }
+      }
       const timer = window.setInterval(() => {
-        const nodes = document.querySelectorAll('[data-chat-node-key]')
-        for (const node of nodes) {
-          const key = node.getAttribute('data-chat-node-key') ?? ''
-          const byKey = key === `event:${seq}` || key.includes(`:${seq}`)
-          const byText = needle.length >= 12 &&
-            (node.textContent ?? '').replace(/\s+/g, ' ').includes(needle)
-          if (!byKey && !byText) continue
+        requestPaging()
+        let target = null
+        if (typeof nodeKey === 'string' && nodeKey !== '') {
+          target = document.querySelector(`[data-chat-node-key="${attrValue(nodeKey)}"]`)
+        }
+        if (target === null && needle.length >= 6) {
+          for (const node of document.querySelectorAll('[data-chat-flow] [data-chat-node-key]')) {
+            if (normalizeForMatch(node.textContent).includes(needle)) { target = node; break }
+          }
+        }
+        if (target !== null) {
           window.clearInterval(timer)
-          node.scrollIntoView({ block: 'center', behavior: 'smooth' })
-          node.classList.add('ss-flash')
-          window.setTimeout(() => node.classList.remove('ss-flash'), 2000)
+          activeJumpTimer = null
+          revealNode(target)
+          // Give the revealed subtree one frame to lay out before scrolling.
+          window.requestAnimationFrame(() => {
+            target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+            target.classList.add('ss-flash')
+            window.setTimeout(() => target.classList.remove('ss-flash'), 2000)
+          })
           return
         }
         if (Date.now() - started > JPOLL_LIMIT_MS) {
           window.clearInterval(timer)
+          activeJumpTimer = null
           onMissing?.()
         }
       }, JPOLL_MS)
+      activeJumpTimer = timer
     }
 
     function formatTime(time) {
@@ -494,7 +559,7 @@ window.__ModuleLoader__.load({
                             h('div', { className: 'ss-actions' },
                               h('button', {
                                 type: 'button', className: 'ss-button',
-                                onClick: () => jump(sessionId, result.message),
+                                onClick: () => jump(sessionId, result),
                               }, t('jump')),
                             ),
                           )
@@ -514,7 +579,7 @@ window.__ModuleLoader__.load({
     let controller = null
 
     return {
-      inject: ['slots', 'locale', 'shortcuts', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'shortcuts', 'uiWorkspace', 'sessions'],
       apply(ctx) {
         const store = createStore({
           open: false, query: '', status: 'idle', results: [], error: null, notice: null, crossWorkspace: false,
@@ -522,7 +587,7 @@ window.__ModuleLoader__.load({
         controller = createPanelController(ctx, store)
         pluginCtx = ctx
 
-        const jump = (sessionId, message) => {
+        const jump = (sessionId, result) => {
           const current = currentSessionId(ctx)
           const uiWorkspace = ctx.get('uiWorkspace')
           if (sessionId !== current && uiWorkspace && typeof uiWorkspace.openSession === 'function') {
@@ -533,7 +598,7 @@ window.__ModuleLoader__.load({
               return
             }
           }
-          jumpToMessage(message, () => controller.notice(t('jumpFailed')))
+          jumpToMessage(sessionId, result.message, result.nodeKey, () => controller.notice(t('jumpFailed')))
         }
 
         const injectProps = {

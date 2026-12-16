@@ -52,6 +52,21 @@ function extractText(event) {
 
 const SEARCH_MESSAGES_PER_SESSION = 120
 const MAX_CANDIDATES = 40
+// Mirrors dsh-client-ui-conversation's conversationContextKey: the exact value
+// rendered as [data-chat-node-key]. Kinds come from the chat node definitions
+// (message.ts -> 'input-message', assistant.ts -> 'assistant-step').
+const CONTEXT_KIND = { user: 'input-message', assistant: 'assistant-step' }
+
+/** Reconstruct the rendered node key so jump can match it precisely. */
+function chatNodeKey(message) {
+  const kind = CONTEXT_KIND[message.role]
+  if (kind === undefined) return null
+  const id = message.role === 'user'
+    ? (message.messageId !== undefined ? String(message.messageId) : null)
+    : (message.turn !== undefined && message.step !== undefined ? `${message.turn}:${message.step}` : null)
+  if (id === null) return null
+  return `${kind.length}:${kind}${id}`
+}
 
 /** Load one session's messages newest-first through the in-process controller. */
 async function loadSessionMessages(controller, sessionId, signal) {
@@ -70,12 +85,16 @@ async function loadSessionMessages(controller, sessionId, signal) {
       if (!event || typeof event !== 'object') continue
       const text = extractText(event)
       if (text !== null && text.trim() !== '') {
-        messages.push({
-          seq: event.seq,
-          time: event.time,
-          role: event.type === 'user/message' ? 'user' : 'assistant',
-          text,
-        })
+        const role = event.type === 'user/message' ? 'user' : 'assistant'
+        const message = { seq: event.seq, time: event.time, role, text }
+        // Capture the identity needed to reconstruct the rendered node key.
+        if (role === 'user' && event.data?.id !== undefined) {
+          message.messageId = String(event.data.id)
+        } else if (role === 'assistant' && event.data?.turn !== undefined && event.data?.step !== undefined) {
+          message.turn = event.data.turn
+          message.step = event.data.step
+        }
+        messages.push(message)
       }
     }
     const hasMore = page?.hasMore === true
@@ -153,6 +172,7 @@ async function searchOnHost(ctx, query, crossWorkspace, signal) {
         title,
         truncated: messages.length >= SEARCH_MESSAGES_PER_SESSION,
         message,
+        nodeKey: chatNodeKey(message),
         pos: hit.pos,
         len: hit.len,
       })
