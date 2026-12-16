@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v4-20261216'
+    const PLUGIN_VERSION = 'v7-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 20
     const FALLBACK_SESSION_LIMIT = 30
@@ -218,7 +218,7 @@ window.__ModuleLoader__.load({
      * hang the search forever).
      */
     async function loadSessionMessages(ctx, sessionId, signal) {
-      const remote = ctx.remote
+      const remote = ctx.get('remote')
       const seen = new Set()
       const messages = []
       let truncated = false
