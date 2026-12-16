@@ -1,4 +1,4 @@
-# @local/dsh-session-search
+# @netaudio/dsh-session-search
 
 Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘要，一键精准定位到消息。
 
@@ -29,13 +29,16 @@ Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘�
 ## 安装
 
 ```bash
+# npm 公共源安装
+npx -p @deepseek-ai/dsh dsh plugin --profile web add @netaudio/dsh-session-search
+
 # 开发机直接链接安装（link 模式）
 cd ~/works/dsh-plugin-hello
 npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search
 
 # 或 tarball 发布安装
 npm pack ./dsh-session-search
-npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.tgz
+npx -p @deepseek-ai/dsh dsh plugin --profile web add ./netaudio-dsh-session-search-1.1.0.tgz
 ```
 
 安装后重启 profile（Host 半边在服务启动时加载）：
@@ -43,6 +46,8 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.
 ```bash
 systemctl --user restart dsh-web.service   # 或对应 profile 的服务
 ```
+
+> 新发布的版本约 24h 内不会被自动取用：pnpm 的 minimum-release-age 会解析到「至少 24h 前」的最新版本。要立即装自己的新版本，锁定版本号——`@netaudio/dsh-session-search@1.1.0`。
 
 ## 验证
 

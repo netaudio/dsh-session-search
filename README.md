@@ -1,4 +1,4 @@
-# @local/dsh-session-search
+# @netaudio/dsh-session-search
 
 Search message content across all sessions in the Web UI: full-text hits with highlighted snippets, and one-click jump that lands precisely on the message.
 
@@ -29,13 +29,16 @@ Browser panel ──fetch──> Host route /session-search/query
 ## Installation
 
 ```bash
+# From npm (public registry)
+npx -p @deepseek-ai/dsh dsh plugin --profile web add @netaudio/dsh-session-search
+
 # Development machine, direct link install (link mode)
 cd ~/works/dsh-plugin-hello
 npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search
 
 # Or tarball install
 npm pack ./dsh-session-search
-npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.tgz
+npx -p @deepseek-ai/dsh dsh plugin --profile web add ./netaudio-dsh-session-search-1.1.0.tgz
 ```
 
 Restart the profile after installation (the Host half loads at service startup):
@@ -43,6 +46,8 @@ Restart the profile after installation (the Host half loads at service startup):
 ```bash
 systemctl --user restart dsh-web.service   # or the service for the target profile
 ```
+
+> Newly published versions are not picked up for ~24h: pnpm's minimum-release-age resolves to the newest release at least 24h old. To install your own release right away, pin it — `@netaudio/dsh-session-search@1.1.0`.
 
 ## Verification
 

@@ -1,5 +1,5 @@
 /**
- * Session content search panel (Client half of @local/dsh-session-search).
+ * Session content search panel (Client half of @netaudio/dsh-session-search).
  *
  * Searches message content across every visible Session: candidates come from
  * the Host session.search index, which scans each session's history in-process
@@ -8,7 +8,7 @@
  * through uiWorkspace).
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-session-search',
+  id: '@netaudio/dsh-session-search',
   factory(require) {
     const React = require('react')
     const h = React.createElement

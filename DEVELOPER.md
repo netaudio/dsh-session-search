@@ -41,7 +41,7 @@ inject: ['slots', 'locale', 'shortcuts', 'uiWorkspace', 'remote', 'remote.sessio
 ### 2.3 调试技术（本插件实战验证）
 
 1. **版本标记**：面板输入框右侧显示 `PLUGIN_VERSION = 'vN-...'`，刷新后确认页面跑的是新代码（HMR/缓存导致旧代码残留是常态）
-2. **notice 诊断**：把中间状态推到面板 notice 行（搜索每阶段、展开错误），比 DevTools 可靠
+2. **notice 诊断**：把中间状态推到面板 notice 行（搜索每阶段、跳转错误），比 DevTools 可靠
 3. **服务端日志**：`journalctl --user -u dsh-web.service | grep session-search`——Host 半边的关键日志（候选数、events 形状、失败原因）
 4. **harness 测试**：Node 里 mock React + ctx + fetch 驱动 client.js 流程（`/tmp/dsh-test/harness*.mjs` 模式），验证逻辑无浏览器依赖
 5. **curl 直测路由**：`curl "http://127.0.0.1:3080/session-search/query?query=...&token=<TOKEN>"`——token 从 `journalctl` 日志取
@@ -64,10 +64,10 @@ Host `sessionController.events()` 返回 `{ cursor, records, hasMore }`，record
 
 ```bash
 cd ~/works/dsh-plugin-hello/dsh-session-search
-npm pack    # 生成 dsh-session-search-1.0.0.tgz
+npm pack    # 生成 netaudio-dsh-session-search-1.1.0.tgz
 ```
 
-`package.json` 的 `files` 字段必须与实际文件一致（本插件：`index.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`docs`、`icon.svg`）。**注意**：`files` 里的文件必须真实存在，否则 pack 失败或安装后缺文件。
+`package.json` 的 `files` 字段必须与实际文件一致（本插件：`index.js`、`client.js`、`cordis.patch.yml`、`locale/*.json`、`docs`、`README.md`、`README.zh.md`、`icon.svg`）。**注意**：`files` 里的文件必须真实存在，否则 pack 失败或安装后缺文件。作用域名 `@netaudio/dsh-session-search` 经 `npm pack` 会生成去掉 `@`、`/` 换成 `-` 的 `netaudio-dsh-session-search-<version>.tgz`。
 
 纯目录 bundle 无需构建——`exports` 直接指向源码文件（`.js`），不经过 tsdown/bundle 步骤。
 
@@ -76,21 +76,26 @@ npm pack    # 生成 dsh-session-search-1.0.0.tgz
 ### 4.1 安装（用户侧）
 
 ```bash
+# npm 公共源安装
+npx -p @deepseek-ai/dsh dsh plugin --profile web add @netaudio/dsh-session-search
+
 # link 模式（开发机）
 npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search
 
 # tarball（分发）
 npm pack ./dsh-session-search
-npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.tgz
+npx -p @deepseek-ai/dsh dsh plugin --profile web add ./netaudio-dsh-session-search-1.1.0.tgz
 ```
 
 安装后**重启 profile**（Host 半边在服务启动时加载路由）。
+
+> 新发布的版本约 24h 内不会被自动取用：pnpm 的 minimum-release-age 会解析到「至少 24h 前」的最新版本。要立即装自己的新版本，锁定版本号——`@netaudio/dsh-session-search@1.1.0`。
 
 ### 4.2 验证矩阵（发布前）
 
 - [ ] `node --check index.js && node --check client.js`——两端语法
 - [ ] 全新 profile 安装：`--dump-config` 确认 bundle 层出现
-- [ ] 快捷键打开面板、搜索出结果、展开上下文、跳转消息
+- [ ] 快捷键打开面板、搜索出结果、跳转消息
 - [ ] 跨工作区搜索（勾选复选框）
 - [ ] Esc 关闭、重开面板状态保持
 - [ ] 重启服务后功能正常（Host 半边重载）
@@ -108,6 +113,5 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.
 | 面板打不开 | 快捷键与内置冲突（Web `session.fork` 占用 Cmd+Shift+F） | 用 `primary+alt` 组合 |
 | `cannot get property "X" without inject` | inject 缺服务名/命名空间 | 补 inject 声明，重启 |
 | 搜索永远空 | RPC 信封未解包 / 索引禁用 | 解包 `response.value`；Host 枚举兜底 |
-| 展开无内容 | 上下文 seq 不在加载窗口 / RPC 授权拒绝 | 扩大 cap；Host 路由替代 RPC |
 | 跳转只切会话、定位不到消息 | Chat 视图按轮次懒加载历史，命中节点未挂载；或节点 key 还原错误 | Host 端用 `conversationContextKey` 还原 `nodeKey`（user←`data.id`、assistant←`data.turn:data.step`，见 `index.js`）；Client 端跳转先调 `sessions.binding(id).session.loadThrough(seq)` 翻页到位，再按 `nodeKey` 精确匹配 + Markdown 归一化文本回退，并揭示 `hidden="until-found"` 行后滚动 |
 | 改了没生效 | HMR 不覆盖 Host 半边 | 重启 profile 服务 |

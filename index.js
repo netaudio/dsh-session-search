@@ -1,5 +1,5 @@
 /**
- * Session content search (Host half of @local/dsh-session-search).
+ * Session content search (Host half of @netaudio/dsh-session-search).
  *
  * Serves one HTTP route, /session-search/query, that runs the whole search
  * in-process: candidate discovery through the sessionController service
