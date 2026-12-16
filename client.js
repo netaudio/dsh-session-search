@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v11-20261216'
+    const PLUGIN_VERSION = 'v12-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
         contextAfter: 'After',
         indexLimited: 'This session indexed its first {count} messages only',
         shortcutLabel: 'Search conversation content',
+        crossWorkspace: 'Search all workspaces',
       },
       zh: {
         search: '搜索对话内容',
@@ -62,6 +63,7 @@ window.__ModuleLoader__.load({
         contextAfter: '下文',
         indexLimited: '该会话仅索引了前 {count} 条消息',
         shortcutLabel: '搜索对话内容',
+        crossWorkspace: '搜索所有工作区',
       },
     }
 
@@ -256,7 +258,7 @@ window.__ModuleLoader__.load({
       // results so overlapping searches don't overwrite each other.
       let generation = 0
 
-      async function search(query, signal) {
+      async function search(query, signal, crossWorkspace) {
         const gen = ++generation
         const sessions = ctx.get('sessions')
         const ids = []
@@ -276,17 +278,19 @@ window.__ModuleLoader__.load({
           if (!isAbortError(error)) hostSearchFailed = true
         }
         onNotice?.(`gen=${gen} rpc done ids=${ids.length} hostFailed=${hostSearchFailed}`)
-        // Cross-workspace candidates: every registered Workspace's sessionIds,
-        // so search covers sessions from all workspaces, not just the current one.
-        try {
-          const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
-          for (const workspace of workspaces) {
-            for (const sessionId of workspace.sessionIds ?? []) {
-              if (!ids.includes(sessionId)) ids.push(sessionId)
+        // Cross-workspace candidates (opt-in): every registered Workspace's
+        // sessionIds, so search covers sessions from all workspaces.
+        if (crossWorkspace) {
+          try {
+            const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
+            for (const workspace of workspaces) {
+              for (const sessionId of workspace.sessionIds ?? []) {
+                if (!ids.includes(sessionId)) ids.push(sessionId)
+              }
             }
+          } catch (error) {
+            console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
           }
-        } catch (error) {
-          console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
         }
         const current = currentSessionId(ctx)
         if (current !== null && !ids.includes(current)) ids.unshift(current)
@@ -381,9 +385,10 @@ window.__ModuleLoader__.load({
         // Generation at call time; search() bumps it by one, so a still-current
         // search reports gen+1. Anything higher means a newer search took over.
         const gen = service.getGeneration()
+        const crossWorkspace = store.getSnapshot().crossWorkspace === true
         setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
         console.log('[session-search] runSearch start', query)
-        service.search(query, controller.signal).then((result) => {
+        service.search(query, controller.signal, crossWorkspace).then((result) => {
           console.log('[session-search] search resolved', JSON.stringify(result?.value?.result?.length))
           // Only apply if this search is still the latest; a newer search overwrote us.
           // Compare the search's own generation (returned inside the result).
@@ -428,6 +433,7 @@ window.__ModuleLoader__.load({
         toggle: () => { store.getSnapshot().open ? closeSearch() : setState({ open: true }) },
         close: closeSearch,
         setQuery: (query) => setState({ query }),
+        setCrossWorkspace: (checked) => setState({ crossWorkspace: checked === true }),
         runSearch,
         expand: (key) => setState({ expandedKey: key }),
         collapse: () => setState({ expandedKey: null }),
@@ -520,12 +526,14 @@ window.__ModuleLoader__.load({
 .ss-notice { padding: 6px 10px 2px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
     .ss-notice-top { margin: 0; padding: 6px 10px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border-radius: 6px; }
     .ss-search-btn { height: 32px; padding: 0 12px; flex: none; border: none; border-radius: 8px; background: var(--dsw-alias-interactive-bg); color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 12.5px; }
+    .ss-scope { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); cursor: pointer; user-select: none; }
+    .ss-scope input { accent-color: var(--dsw-alias-interactive-bg); cursor: pointer; }
 @keyframes ss-flash-keyframes { from { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent); } to { background: transparent; } }
 .ss-flash { animation: ss-flash-keyframes 2s ease-out 1; border-radius: 6px; }
 `
 
     function SearchPanel(props) {
-      const { close, setQuery, runSearch, expand, collapse, jump, readContext, t } = props
+      const { close, setQuery, setCrossWorkspace, runSearch, expand, collapse, jump, readContext, t } = props
       const state = useStoreValue(controller.store, s => s)
       const inputRef = React.useRef(null)
 
@@ -591,6 +599,15 @@ window.__ModuleLoader__.load({
               }, '✕'),
             ),
             state.notice ? h('div', { key: 'notice', className: 'ss-notice ss-notice-top' }, state.notice) : null,
+            h('label', { className: 'ss-scope' },
+              h('input', {
+                type: 'checkbox',
+                className: 'ss-scope-checkbox',
+                checked: state.crossWorkspace === true,
+                onChange: (event) => setCrossWorkspace(event.target.checked),
+              }),
+              h('span', null, t('crossWorkspace')),
+            ),
             h('div', { className: 'ss-body' },
               state.status === 'loading'
                 ? h('div', { key: 'loading', className: 'ss-status' }, t('loading'))
@@ -665,7 +682,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote', 'remote.session', 'workspaces'],
       apply(ctx) {
         const store = createStore({
-          open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null,
+          open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null, crossWorkspace: false,
         })
         const service = createSearchService(ctx, (text) => { store.set(prev => ({ ...prev, notice: text })) })
         controller = createPanelController(service, store)
@@ -687,6 +704,7 @@ window.__ModuleLoader__.load({
         const injectProps = {
           close: controller.close,
           setQuery: controller.setQuery,
+          setCrossWorkspace: controller.setCrossWorkspace,
           runSearch: controller.runSearch,
           expand: controller.expand,
           collapse: controller.collapse,
