@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v7-20261216'
+    const PLUGIN_VERSION = 'v8-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 20
     const FALLBACK_SESSION_LIMIT = 30
@@ -234,8 +234,10 @@ window.__ModuleLoader__.load({
       for (let pages = 0; messages.length < MAX_MESSAGES_PER_SESSION && pages < 20; pages++) {
         const request = { address: { kind: 'session', sessionId }, maxMessages: MAX_MESSAGES_PER_SESSION }
         if (beforeSeq !== undefined) request.beforeSeq = beforeSeq
-        const page = await remote.session.page(request, signal)
+        const response = await remote.session.page(request, signal)
         if (signal.aborted) break
+        // Browser RPC results arrive as { ok, value } envelopes.
+        const page = response?.value ?? response
         const before = messages.length
         pushRecords(page.records)
         truncated = page.hasMore === true
@@ -640,7 +642,7 @@ window.__ModuleLoader__.load({
     let controller = null
 
     return {
-      inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote'],
+      inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote', 'remote.session'],
       apply(ctx) {
         const store = createStore({
           open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null,
