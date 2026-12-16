@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v8-20261216'
+    const PLUGIN_VERSION = 'v10-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 20
     const FALLBACK_SESSION_LIMIT = 30
@@ -423,20 +423,28 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Scroll the conversation to the rendered node carrying one event seq. */
-    function jumpToMessage(seq, onMissing) {
+    /** Scroll the conversation to the rendered node carrying one message.
+     * Conversation node keys are business ids (message ids), not event seqs,
+     * so match the rendered node by text as well as by key. */
+    function jumpToMessage(message, onMissing) {
       const started = Date.now()
+      const seq = message.seq
+      const normalized = message.text.replace(/\s+/g, ' ').trim()
+      // Distinctive needle: leading 80 chars (whole text when short).
+      const needle = normalized.length > 80 ? normalized.slice(0, 80) : normalized
       const timer = window.setInterval(() => {
         const nodes = document.querySelectorAll('[data-chat-node-key]')
         for (const node of nodes) {
           const key = node.getAttribute('data-chat-node-key') ?? ''
-          if (key.includes(`:${String(seq)}`)) {
-            window.clearInterval(timer)
-            node.scrollIntoView({ block: 'center', behavior: 'smooth' })
-            node.classList.add('ss-flash')
-            window.setTimeout(() => node.classList.remove('ss-flash'), 2000)
-            return
-          }
+          const byKey = key === `event:${seq}` || key.includes(`:${seq}`)
+          const byText = needle.length >= 12 &&
+            (node.textContent ?? '').replace(/\s+/g, ' ').includes(needle)
+          if (!byKey && !byText) continue
+          window.clearInterval(timer)
+          node.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          node.classList.add('ss-flash')
+          window.setTimeout(() => node.classList.remove('ss-flash'), 2000)
+          return
         }
         if (Date.now() - started > JPOLL_LIMIT_MS) {
           window.clearInterval(timer)
@@ -661,7 +669,7 @@ window.__ModuleLoader__.load({
               return
             }
           }
-          jumpToMessage(message.seq, () => controller.notice(t('jumpFailed')))
+          jumpToMessage(message, () => controller.notice(t('jumpFailed')))
         }
 
         const injectProps = {
