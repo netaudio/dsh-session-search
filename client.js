@@ -317,7 +317,8 @@ window.__ModuleLoader__.load({
         if (inFlight !== null) inFlight.abort()
         const controller = new AbortController()
         inFlight = controller
-        const crossWorkspace = store.getSnapshot().crossWorkspace === true
+        // Scope checkbox removed: search always spans all workspaces.
+        const crossWorkspace = true
         setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
         try {
           const hits = await searchViaHost(query.trim(), crossWorkspace, controller.signal)
@@ -454,8 +455,6 @@ window.__ModuleLoader__.load({
 .ss-notice { padding: 6px 10px 2px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
     .ss-notice-top { margin: 0; padding: 6px 10px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border-radius: 6px; }
     .ss-search-btn { height: 32px; padding: 0 12px; flex: none; border: none; border-radius: 8px; background: var(--dsw-alias-interactive-bg); color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 12.5px; }
-    .ss-scope { display: flex; align-items: center; gap: 6px; padding: 4px 12px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); cursor: pointer; user-select: none; }
-    .ss-scope input { accent-color: var(--dsw-alias-interactive-bg); cursor: pointer; }
 @keyframes ss-flash-keyframes { from { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent); } to { background: transparent; } }
 .ss-flash { animation: ss-flash-keyframes 2s ease-out 1; border-radius: 6px; }
 `
@@ -527,15 +526,6 @@ window.__ModuleLoader__.load({
               }, '✕'),
             ),
             state.notice ? h('div', { key: 'notice', className: 'ss-notice ss-notice-top' }, state.notice) : null,
-            h('label', { className: 'ss-scope' },
-              h('input', {
-                type: 'checkbox',
-                className: 'ss-scope-checkbox',
-                checked: state.crossWorkspace === true,
-                onChange: (event) => setCrossWorkspace(event.target.checked),
-              }),
-              h('span', null, t('crossWorkspace')),
-            ),
             h('div', { className: 'ss-body' },
               state.status === 'loading'
                 ? h('div', { key: 'loading', className: 'ss-status' }, t('loading'))
