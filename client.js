@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v19-20261216'
+    const PLUGIN_VERSION = 'v21-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     // Search pages are smaller than expansion pages: hits surface fast and
     // expansion still gets its +-2 context window from the loaded entry.
@@ -48,6 +48,12 @@ window.__ModuleLoader__.load({
         indexLimited: 'This session indexed its first {count} messages only',
         shortcutLabel: 'Search conversation content',
         crossWorkspace: 'Search all workspaces',
+        ungrouped: ' Ungrouped',
+        hitsCount: '{n} hits',
+        workspaceFallback: 'Untitled workspace',
+        footerHint: 'Enter to search · Esc to close',
+        collapseWorkspace: 'Collapse workspace',
+        expandWorkspace: 'Expand workspace',
       },
       zh: {
         search: '搜索对话内容',
@@ -67,6 +73,12 @@ window.__ModuleLoader__.load({
         indexLimited: '该会话仅索引了前 {count} 条消息',
         shortcutLabel: '搜索对话内容',
         crossWorkspace: '搜索所有工作区',
+        ungrouped: '未分组',
+        hitsCount: '{n} 条结果',
+        workspaceFallback: '未命名工作区',
+        footerHint: 'Enter 搜索 · Esc 关闭',
+        collapseWorkspace: '折叠工作区',
+        expandWorkspace: '展开工作区',
       },
     }
 
@@ -204,6 +216,26 @@ window.__ModuleLoader__.load({
     function sessionTitle(ctx, sessionId) {
       const row = ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId]
       return typeof row?.title === 'string' ? row.title : ''
+    }
+
+    /** One plugin instance; set in apply() so helpers can read Host services. */
+    let pluginCtx = null
+
+    /** The Workspace owning one Session (registry lookup; null when ungrouped). */
+    function workspaceForSession(sessionId) {
+      const items = pluginCtx?.get('workspaces')?.list?.getSnapshot?.()?.items
+      if (!Array.isArray(items)) return null
+      return items.find(workspace => (workspace.sessionIds ?? []).includes(sessionId)) ?? null
+    }
+
+    /** Display title for a Workspace row (explicit title, else path basename). */
+    function workspaceName(workspace, fallback) {
+      if (workspace == null) return fallback
+      const title = typeof workspace.title === 'string' ? workspace.title.trim() : ''
+      if (title !== '') return title
+      const path = typeof workspace.path === 'string' ? workspace.path : ''
+      const base = path.split('/').filter(Boolean).pop()
+      return base !== undefined && base !== '' ? base : fallback
     }
 
     /** The Session currently shown in the main conversation view. */
@@ -419,45 +451,92 @@ window.__ModuleLoader__.load({
     }
 
     const PANEL_CSS = `
-.ss-backdrop { position: fixed; inset: 0; z-index: 2147483000; background: color-mix(in srgb, var(--dsw-alias-bg-base) 45%, transparent); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; }
-.ss-dialog { width: min(680px, 94vw); max-height: 84vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-1); box-shadow: 0 18px 48px rgba(0,0,0,.28); color: var(--dsw-alias-label-primary); }
-.ss-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--dsw-alias-border-l); }
-.ss-input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font-size: 13px; outline: none; }
-.ss-input:focus { border-color: var(--dsw-alias-state-business-primary); }
+/* ── backdrop & shell ─────────────────────────────────────────────── */
+.ss-backdrop { position: fixed; inset: 0; z-index: 2147483000; background: color-mix(in srgb var(--dsw-alias-bg-base) 55%, transparent); backdrop-filter: blur(4px); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; }
+.ss-dialog { width: min(720px, 94vw); max-height: 84vh; display: flex; flex-direction: column; overflow: hidden; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-1); box-shadow: 0 24px 64px rgba(0,0,0,.34); color: var(--dsw-alias-label-primary); }
+.ss-dialog::before { content: ''; display: block; height: 3px; background: linear-gradient(90deg, var(--dsw-alias-state-business-primary), color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, var(--dsw-alias-border-l))); }
+
+/* ── header: unified search bar ────────────────────────────────────── */
+.ss-head { display: flex; align-items: center; gap: 10px; padding: 14px 14px 12px; }
+.ss-searchbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 4px 0 12px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-2); transition: border-color .15s ease, box-shadow .15s ease; }
+.ss-searchbar:focus-within { border-color: var(--dsw-alias-state-business-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent); }
+.ss-searchbar svg { flex: none; color: var(--dsw-alias-label-tertiary); }
+.ss-input { flex: 1; min-width: 0; height: 100%; border: none; outline: none; background: transparent; color: var(--dsw-alias-label-primary); font-size: 13.5px; }
 .ss-input::placeholder { color: var(--dsw-alias-label-tertiary); }
-.ss-close { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 12px; }
-.ss-close:hover { background: var(--dsw-alias-interactive-bg-hover); }
-    .ss-version { font-size: 10px; color: var(--dsw-alias-label-tertiary); padding: 4px 2px; white-space: nowrap; }
-.ss-body { overflow-y: auto; padding: 8px; }
-.ss-status { padding: 18px 12px; text-align: center; font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+.ss-search-btn { height: 28px; padding: 0 16px; flex: none; border: none; border-radius: 7px; background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-bg-base); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: filter .15s ease; }
+.ss-search-btn:hover { filter: brightness(1.08); }
+.ss-search-btn:disabled { opacity: .55; cursor: default; }
+.ss-head-right { display: flex; align-items: center; gap: 6px; flex: none; }
+.ss-version { font-size: 10px; color: var(--dsw-alias-label-tertiary); padding: 3px 7px; border-radius: 999px; background: var(--dsw-alias-bg-layer-3); white-space: nowrap; }
+.ss-close { width: 32px; height: 32px; display: grid; place-items: center; border: none; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 13px; transition: background .15s ease, color .15s ease; }
+.ss-close:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+
+/* ── body ────────────────────────────────────────────────────────── */
+.ss-body { overflow-y: auto; padding: 10px 12px 12px; scrollbar-width: thin; }
+.ss-status { padding: 26px 12px; text-align: center; font-size: 13px; color: var(--dsw-alias-label-tertiary); }
+.ss-status .ss-status-glyph { display: block; font-size: 22px; margin-bottom: 8px; opacity: .5; }
 .ss-status-error { color: var(--dsw-alias-state-error-primary); }
-.ss-group + .ss-group { margin-top: 8px; }
-.ss-group-head { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px 2px; }
-.ss-group-title { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-group-count { font-size: 11px; color: var(--dsw-alias-label-tertiary); flex: none; }
-.ss-row { border: 1px solid var(--dsw-alias-border-l); border-radius: 8px; background: var(--dsw-alias-bg-layer-2); }
+
+/* ── workspace group ──────────────────────────────────────────────── */
+.ss-workspace { margin-top: 12px; }
+.ss-workspace:first-child { margin-top: 2px; }
+.ss-workspace-head { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 9px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, transparent); border-left: 3px solid var(--dsw-alias-state-business-primary); cursor: pointer; transition: background .15s ease; }
+.ss-workspace-head:hover { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 11%, transparent); }
+.ss-workspace-chevron { flex: none; display: grid; place-items: center; color: var(--dsw-alias-label-tertiary); transition: transform .15s ease; }
+.ss-workspace-chevron-collapsed { transform: rotate(-90deg); }
+.ss-workspace-icon { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent); color: var(--dsw-alias-state-business-primary); }
+.ss-workspace-icon svg { width: 13px; height: 13px; }
+.ss-workspace-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ss-workspace-title { font-size: 12.5px; font-weight: 650; color: var(--dsw-alias-label-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-workspace-path { font-size: 10.5px; color: var(--dsw-alias-label-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
+.ss-workspace-count { flex: none; font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); }
+
+/* ── session group ───────────────────────────────────────────────── */
+.ss-group { margin-top: 8px; }
+.ss-group-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px 4px; }
+.ss-group-title { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-group-title::before { content: '💬 '; font-size: 10px; }
+.ss-group-count { font-size: 10.5px; color: var(--dsw-alias-label-tertiary); flex: none; }
+
+/* ── hit row ─────────────────────────────────────────────────────── */
+.ss-row { border: 1px solid var(--dsw-alias-border-l); border-radius: 9px; background: var(--dsw-alias-bg-layer-2); transition: border-color .15s ease, background .15s ease; }
 .ss-row + .ss-row { margin-top: 6px; }
-.ss-row-main { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; cursor: pointer; }
-.ss-row-main:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.ss-badge { flex: none; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); }
-.ss-badge-user { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent); color: var(--dsw-alias-state-business-primary); }
-.ss-time { flex: none; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
-.ss-snippet { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ss-snippet mark { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
-.ss-actions { display: flex; gap: 6px; padding: 0 10px 8px; }
-.ss-button { flex: none; font-size: 11.5px; padding: 3px 10px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); cursor: pointer; }
-.ss-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.ss-context { border-top: 1px solid var(--dsw-alias-border-l); padding: 8px 10px; background: var(--dsw-alias-bg-layer-1); }
-.ss-context-label { font-size: 10px; font-weight: 600; letter-spacing: .04em; color: var(--dsw-alias-label-tertiary); margin: 8px 0 2px; }
+.ss-row:hover { border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, var(--dsw-alias-border-l)); background: var(--dsw-alias-interactive-bg-hover); }
+.ss-row-main { display: flex; align-items: baseline; gap: 8px; padding: 9px 11px; cursor: pointer; }
+.ss-badge { flex: none; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); letter-spacing: .02em; }
+.ss-badge-user { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent); color: var(--dsw-alias-state-business-primary); }
+.ss-time { flex: none; font-size: 10.5px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
+.ss-snippet { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.6; color: var(--dsw-alias-label-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ss-snippet mark { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 28%, transparent); color: var(--dsw-alias-state-business-primary); font-weight: 600; border-radius: 3px; padding: 0 2px; }
+.ss-actions { display: flex; gap: 6px; padding: 0 11px 9px; }
+.ss-button { flex: none; font-size: 11px; padding: 4px 11px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
+.ss-button:hover { background: var(--dsw-alias-interactive-bg-hover); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, var(--dsw-alias-border-l)); }
+.ss-context { border-top: 1px dashed var(--dsw-alias-border-l); padding: 9px 11px; background: color-mix(in srgb, var(--dsw-alias-bg-page) 60%, transparent); }
+.ss-context-label { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); margin: 9px 0 3px; }
 .ss-context-label:first-child { margin-top: 0; }
-.ss-context-text { font-size: 12.5px; line-height: 1.6; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; word-break: break-word; }
-.ss-context-target { border-left: 2px solid var(--dsw-alias-state-business-primary); padding-left: 8px; }
+.ss-context-text { font-size: 12px; line-height: 1.65; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; word-break: break-word; }
+.ss-context-target { border-left: 2px solid var(--dsw-alias-state-business-primary); padding: 1px 0 1px 10px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, transparent); border-radius: 0 6px 6px 0; }
 .ss-notice { padding: 6px 10px 2px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
-    .ss-notice-top { margin: 0; padding: 6px 10px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border-radius: 6px; }
-    .ss-search-btn { height: 32px; padding: 0 12px; flex: none; border: none; border-radius: 8px; background: var(--dsw-alias-interactive-bg); color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 12.5px; }
+.ss-notice-top { margin: 0 0 8px; padding: 7px 11px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border: 1px solid var(--dsw-alias-border-l); border-radius: 8px; }
+
+/* ── footer stats ─────────────────────────────────────────────────── */
+.ss-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--dsw-alias-border-l); font-size: 11px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-layer-2); }
+.ss-footer kbd { font-family: var(--dsw-font-mono, ui-monospace, monospace); font-size: 10px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-1); }
 @keyframes ss-flash-keyframes { from { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent); } to { background: transparent; } }
 .ss-flash { animation: ss-flash-keyframes 2s ease-out 1; border-radius: 6px; }
 `
+
+    /** Inline glyphs (stroke icons inherit the surrounding label color). */
+    const SEARCH_ICON = h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7 },
+      h('circle', { cx: 7, cy: 7, r: 4.6 }),
+      h('line', { x1: 10.4, y1: 10.4, x2: 14, y2: 14 }),
+    )
+    const FOLDER_ICON = h('svg', { viewBox: '0 0 16 16', width: 13, height: 13, fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
+      h('path', { d: 'M1.5 4.5h4l1.5 2h7.5v6.5h-13z' }),
+    )
+    const CHEVRON_ICON = h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none', stroke: 'currentColor', strokeWidth: 2 },
+      h('polyline', { points: '4,6 8,10 12,6' }),
+    )
 
     function SearchPanel(props) {
       const { close, setQuery, setCrossWorkspace, runSearch, expand, collapse, jump, t } = props
@@ -465,14 +544,34 @@ window.__ModuleLoader__.load({
       const inputRef = React.useRef(null)
 
       const groups = React.useMemo(() => {
-        const map = new Map()
+        // Two levels: Workspace -> Session -> hits, preserving result order.
+        const byWorkspace = new Map()
         for (const result of state.results) {
-          const list = map.get(result.sessionId)
-          if (list) list.push(result)
-          else map.set(result.sessionId, [{ ...result, title: result.title || result.sessionId }])
+          const workspace = workspaceForSession(result.sessionId)
+          const key = workspace !== null ? `ws:${workspace.workspaceId}` : 'ungrouped'
+          let wsGroup = byWorkspace.get(key)
+          if (wsGroup === undefined) {
+            wsGroup = { workspace, sessions: new Map() }
+            byWorkspace.set(key, wsGroup)
+          }
+          const titled = { ...result, title: result.title || result.sessionId }
+          const list = wsGroup.sessions.get(result.sessionId)
+          if (list) list.push(titled)
+          else wsGroup.sessions.set(result.sessionId, [titled])
         }
-        return [...map.entries()]
+        return [...byWorkspace.entries()]
       }, [state.results])
+
+      // Collapsed workspace keys (view-local; survives re-renders within one open panel).
+      const [collapsed, setCollapsed] = React.useState(() => new Set())
+      const toggleWorkspace = React.useCallback((key) => {
+        setCollapsed(prev => {
+          const next = new Set(prev)
+          if (next.has(key)) next.delete(key)
+          else next.add(key)
+          return next
+        })
+      }, [])
 
       React.useEffect(() => {
         if (state.open) inputRef.current?.focus()
@@ -500,30 +599,36 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'ss-dialog', role: 'dialog', 'aria-modal': true, 'aria-label': t('search') },
             h('div', { className: 'ss-head' },
-              h('input', {
-                ref: inputRef,
-                className: 'ss-input',
-                value: state.query,
-                placeholder: t('placeholder'),
-                'aria-label': t('search'),
-                onChange: (event) => setQuery(event.target.value),
-                onKeyDown: (event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    const trimmed = state.query.trim()
-                    if (trimmed !== '') runSearch(trimmed)
-                  }
-                },
-              }),
-              h('button', {
-                type: 'button', className: 'ss-search-btn', 'aria-label': t('search'),
-                onClick: () => { const trimmed = state.query.trim(); if (trimmed !== '') runSearch(trimmed) },
-              }, '搜索'),
-              h('span', { className: 'ss-version' }, PLUGIN_VERSION),
-              h('button', {
-                type: 'button', className: 'ss-close', 'aria-label': t('close'),
-                onClick: close,
-              }, '✕'),
+              h('div', { className: 'ss-searchbar' },
+                h('span', { className: 'ss-searchbar-icon' }, SEARCH_ICON),
+                h('input', {
+                  ref: inputRef,
+                  className: 'ss-input',
+                  value: state.query,
+                  placeholder: t('placeholder'),
+                  'aria-label': t('search'),
+                  onChange: (event) => setQuery(event.target.value),
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      const trimmed = state.query.trim()
+                      if (trimmed !== '') runSearch(trimmed)
+                    }
+                  },
+                }),
+                h('button', {
+                  type: 'button', className: 'ss-search-btn', 'aria-label': t('search'),
+                  disabled: state.query.trim() === '',
+                  onClick: () => { const trimmed = state.query.trim(); if (trimmed !== '') runSearch(trimmed) },
+                }, t('search')),
+              ),
+              h('div', { className: 'ss-head-right' },
+                h('span', { className: 'ss-version' }, PLUGIN_VERSION),
+                h('button', {
+                  type: 'button', className: 'ss-close', 'aria-label': t('close'),
+                  onClick: close,
+                }, '✕'),
+              ),
             ),
             state.notice ? h('div', { key: 'notice', className: 'ss-notice ss-notice-top' }, state.notice) : null,
             h('div', { className: 'ss-body' },
@@ -533,12 +638,45 @@ window.__ModuleLoader__.load({
                   ? h('div', { key: 'error', className: 'ss-status ss-status-error' },
                       `${t('errorPrefix')}${state.error ? `: ${state.error}` : ''}`)
                   : state.results.length === 0 && state.query !== ''
-                    ? h('div', { key: 'empty', className: 'ss-status' }, t('empty'))
-                    : groups.map(([sessionId, results]) => h('div', { key: sessionId, className: 'ss-group' },
-                        h('div', { className: 'ss-group-head' },
-                          h('span', { className: 'ss-group-title' }, results[0].title || sessionId),
-                          h('span', { className: 'ss-group-count' }, String(results.length)),
+                    ? h('div', { key: 'empty', className: 'ss-status' },
+                        h('span', { className: 'ss-status-glyph' }, '🔍'),
+                        t('empty'))
+                    : groups.map(([wsKey, wsGroup]) => {
+                      const ws = wsGroup.workspace
+                      const wsTitle = workspaceName(ws, t('workspaceFallback'))
+                      const wsPath = ws !== null && typeof ws.path === 'string' && ws.path !== '' ? ws.path : null
+                      const wsHits = [...wsGroup.sessions.values()].reduce((n, list) => n + list.length, 0)
+                      const isCollapsed = collapsed.has(wsKey)
+                      return h('div', { key: wsKey, className: 'ss-workspace' },
+                        h('div', {
+                          className: 'ss-workspace-head',
+                          role: 'button',
+                          tabIndex: 0,
+                          'aria-expanded': !isCollapsed,
+                          'aria-label': isCollapsed ? t('expandWorkspace') : t('collapseWorkspace'),
+                          onClick: () => toggleWorkspace(wsKey),
+                          onKeyDown: (event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault()
+                              toggleWorkspace(wsKey)
+                            }
+                          },
+                        },
+                          h('span', { className: `ss-workspace-chevron ${isCollapsed ? 'ss-workspace-chevron-collapsed' : ''}` }, CHEVRON_ICON),
+                          h('span', { className: 'ss-workspace-icon' }, FOLDER_ICON),
+                          h('div', { className: 'ss-workspace-meta' },
+                            h('span', { className: 'ss-workspace-title' },
+                              wsKey === 'ungrouped' ? t('ungrouped') : wsTitle),
+                            wsPath !== null ? h('span', { className: 'ss-workspace-path' }, wsPath) : null,
+                          ),
+                          h('span', { className: 'ss-workspace-count' },
+                            t('hitsCount', { n: wsHits })),
                         ),
+                        isCollapsed ? null : [...wsGroup.sessions.entries()].map(([sessionId, results]) => h('div', { key: sessionId, className: 'ss-group' },
+                          h('div', { className: 'ss-group-head' },
+                            h('span', { className: 'ss-group-title' }, results[0].title),
+                            h('span', { className: 'ss-group-count' }, String(results.length)),
+                          ),
                         results.map((result) => {
                           const expandedKey = `${sessionId}:${result.message.seq}`
                           const expanded = state.expandedKey === expandedKey
@@ -583,14 +721,20 @@ window.__ModuleLoader__.load({
                                       `[${message.role === 'user' ? t('roleUser') : t('roleAssistant')}] ${message.text}`)),
                                   )
                                 : null,
-                              context.truncated ? h('div', { key: 'truncated', className: 'ss-notice' },
-                                t('indexLimited', { count: MAX_MESSAGES_PER_SESSION })) : null,
-                            ),
-                          )
-                        }),
-                    )),
-            ),
-          )))
+                             context.truncated ? h('div', { key: 'truncated', className: 'ss-notice' },
+                               t('indexLimited', { count: MAX_MESSAGES_PER_SESSION })) : null,
+                           ),
+                         )
+                       }),
+                       )),
+                     )
+                   }),
+           ),
+           state.results.length > 0 ? h('div', { className: 'ss-footer' },
+             h('span', null, t('hitsCount', { n: state.results.length })),
+             h('span', null, t('footerHint')),
+           ) : null,
+         )))
     }
 
     // One controller per plugin instance; created inside apply so it closes over ctx.
@@ -603,6 +747,7 @@ window.__ModuleLoader__.load({
           open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null, crossWorkspace: false, contexts: {},
         })
         controller = createPanelController(ctx, store)
+        pluginCtx = ctx
 
         const jump = (sessionId, message) => {
           const current = currentSessionId(ctx)
