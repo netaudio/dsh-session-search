@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v3-20261216'
+    const PLUGIN_VERSION = 'v4-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     const MAX_CANDIDATES = 20
     const FALLBACK_SESSION_LIMIT = 30
@@ -326,7 +326,7 @@ window.__ModuleLoader__.load({
             } catch (error) {
               if (!isAbortError(error)) {
                 console.warn('[session-search] load failed:', sessionId, error?.message ?? error)
-                debug.loaded[sessionId] = -1
+                debug.loaded[sessionId] = `ERR: ${error?.message ?? String(error)}`.slice(0, 120)
               }
             }
           }))
@@ -360,6 +360,7 @@ window.__ModuleLoader__.load({
       let inFlight = null
 
       const runSearch = (query) => {
+        try {
         if (inFlight !== null) inFlight.abort()
         const controller = new AbortController()
         inFlight = controller
@@ -367,10 +368,15 @@ window.__ModuleLoader__.load({
         // search reports gen+1. Anything higher means a newer search took over.
         const gen = service.getGeneration()
         setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
+        console.log('[session-search] runSearch start', query)
         service.search(query, controller.signal).then((result) => {
+          console.log('[session-search] search resolved', JSON.stringify(result?.value?.result?.length))
           // Only apply if this search is still the latest; a newer search overwrote us.
           // Compare the search's own generation (returned inside the result).
-          if (!result?.ok || result.value.generation !== gen + 1) return
+          if (!result?.ok || result.value.generation !== gen + 1) {
+            console.log('[session-search] stale result dropped, gen', gen + 1, 'vs', service.getGeneration())
+            return
+          }
           inFlight = null
           if (result.value.result.length === 0) {
             // TEMPORARY diagnostics: surface why nothing matched.
@@ -386,11 +392,16 @@ window.__ModuleLoader__.load({
           }
           setState({ status: 'ready', results: result.value.result, notice: null })
         }).catch((error) => {
+          console.log('[session-search] search rejected:', error?.message ?? error)
           if (service.getGeneration() !== gen + 1 || isAbortError(error)) return
           inFlight = null
           setState({ status: 'error', error: error?.message ?? String(error) })
         })
+      } catch (error) {
+        console.log('[session-search] runSearch threw:', error?.message ?? error)
+        setState({ status: 'error', error: error?.message ?? String(error) })
       }
+    }
 
       const closeSearch = () => {
         if (inFlight !== null) inFlight.abort()
@@ -485,6 +496,8 @@ window.__ModuleLoader__.load({
 .ss-context-text { font-size: 12.5px; line-height: 1.6; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; word-break: break-word; }
 .ss-context-target { border-left: 2px solid var(--dsw-alias-state-business-primary); padding-left: 8px; }
 .ss-notice { padding: 6px 10px 2px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+    .ss-notice-top { margin: 0; padding: 6px 10px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border-radius: 6px; }
+    .ss-search-btn { height: 32px; padding: 0 12px; flex: none; border: none; border-radius: 8px; background: var(--dsw-alias-interactive-bg); color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 12.5px; }
 @keyframes ss-flash-keyframes { from { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent); } to { background: transparent; } }
 .ss-flash { animation: ss-flash-keyframes 2s ease-out 1; border-radius: 6px; }
 `
@@ -545,12 +558,17 @@ window.__ModuleLoader__.load({
                   }
                 },
               }),
+              h('button', {
+                type: 'button', className: 'ss-search-btn', 'aria-label': t('search'),
+                onClick: () => { const trimmed = state.query.trim(); if (trimmed !== '') runSearch(trimmed) },
+              }, '搜索'),
               h('span', { className: 'ss-version' }, PLUGIN_VERSION),
               h('button', {
                 type: 'button', className: 'ss-close', 'aria-label': t('close'),
                 onClick: close,
               }, '✕'),
             ),
+            state.notice ? h('div', { key: 'notice', className: 'ss-notice ss-notice-top' }, state.notice) : null,
             h('div', { className: 'ss-body' },
               state.status === 'loading'
                 ? h('div', { key: 'loading', className: 'ss-status' }, t('loading'))
@@ -613,7 +631,6 @@ window.__ModuleLoader__.load({
                             ),
                           )
                         }),
-                      state.notice ? h('div', { key: 'notice', className: 'ss-notice' }, state.notice) : null,
                     )),
             ),
           )))
