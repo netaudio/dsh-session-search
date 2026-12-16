@@ -2,11 +2,10 @@
  * Session content search panel (Client half of @local/dsh-session-search).
  *
  * Searches message content across every visible Session: candidates come from
- * the Host session.search index, each candidate's messages are loaded once
- * through remote.session.follow/page and cached in a process-local index, so
- * repeated searches scan locally with zero network traffic. Hits expand inline
- * with context and can jump to the rendered message (current Session scrolls
- * in place; another Session switches the main view through uiWorkspace).
+ * the Host session.search index, which scans each session's history in-process
+ * and returns only matched hits. Each hit can jump to the rendered message
+ * (current Session scrolls in place; another Session switches the main view
+ * through uiWorkspace).
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-session-search',
@@ -15,11 +14,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v21-20261216'
-    const MAX_MESSAGES_PER_SESSION = 300
-    // Search pages are smaller than expansion pages: hits surface fast and
-    // expansion still gets its +-2 context window from the loaded entry.
-    const SEARCH_MESSAGES_PER_SESSION = 120
+    const PLUGIN_VERSION = 'v22-20261216'
     const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
     const DEBOUNCE_MS = 250
@@ -37,15 +32,10 @@ window.__ModuleLoader__.load({
         empty: 'No messages contain that keyword',
         errorPrefix: 'Search failed',
         close: 'Close',
-        expand: 'Expand',
-        collapse: 'Collapse',
         jump: 'Jump to message',
         jumpFailed: 'Location failed: the message is not rendered yet',
         roleUser: 'You',
         roleAssistant: 'Assistant',
-        contextBefore: 'Before',
-        contextAfter: 'After',
-        indexLimited: 'This session indexed its first {count} messages only',
         shortcutLabel: 'Search conversation content',
         crossWorkspace: 'Search all workspaces',
         ungrouped: ' Ungrouped',
@@ -62,15 +52,10 @@ window.__ModuleLoader__.load({
         empty: '没有找到包含该关键词的消息',
         errorPrefix: '搜索失败',
         close: '关闭',
-        expand: '展开原文',
-        collapse: '收起',
         jump: '跳转到该消息',
         jumpFailed: '定位失败：消息尚未渲染',
         roleUser: '用户',
         roleAssistant: '助手',
-        contextBefore: '上文',
-        contextAfter: '下文',
-        indexLimited: '该会话仅索引了前 {count} 条消息',
         shortcutLabel: '搜索对话内容',
         crossWorkspace: '搜索所有工作区',
         ungrouped: '未分组',
@@ -129,95 +114,6 @@ window.__ModuleLoader__.load({
       return match === null ? null : { pos: match.index, len: match[0].length }
     }
 
-    /** Extract plain text from one wire event, tolerant of shapes. DSH stores message text in `data.message.content` for all message types. */
-    function extractText(event) {
-      const data = event?.data
-      if (typeof data === 'string') return data
-      if (data && typeof data === 'object') {
-        // Deep-nest into `data.message` if present (user/assistant messages).
-        const message = data.message
-        if (message && typeof message === 'object' && Array.isArray(message.content)) {
-          const blocks = message.content
-            .filter(block => block && typeof block === 'object' && block.type === 'text')
-            .map(block => typeof block.text === 'string' ? block.text : '')
-          return blocks.join('')
-        }
-        if (typeof data.text === 'string') return data.text
-        if (Array.isArray(data.content)) {
-          return data.content
-            .filter(block => block && typeof block === 'object' && block.type === 'text')
-            .map(block => typeof block.text === 'string' ? block.text : '')
-            .join('')
-        }
-      }
-      return null
-    }
-
-    /** Unpack packed assistant chunk rows into assistant/chunk events. */
-    function unpackChunks(record) {
-      const event = record?.event
-      if (!event || typeof event !== 'object' || !Array.isArray(event.data?.texts)) return []
-      const { texts, dt = [], index = 0, turn, step } = event.data
-      let time = event.time
-      const chunks = []
-      for (let i = 0; i < texts.length; i++) {
-        if (i > 0) time += dt[i - 1]
-        chunks.push({ type: 'assistant/chunk', seq: event.seq + i, time, data: { turn, step, chunk: { type: 'text-delta', index, text: texts[i] } } })
-      }
-      return chunks
-    }
-
-    /**
-     * Fold one page of history records into message entries, merging packed
-     * assistant streams; returns [{ seq, time, role, text }].
-     */
-    function recordsToMessages(records) {
-      const events = []
-      for (const record of records ?? []) {
-        if (record?.type === 'event' && record.event) events.push(record.event)
-        else if (record?.type === 'chunks') events.push(...unpackChunks(record))
-      }
-      const messages = []
-      let buffer = null
-      const flush = () => {
-        if (buffer !== null && buffer.text) {
-          messages.push({ seq: buffer.seq, time: buffer.time, role: 'assistant', text: buffer.text })
-        }
-        buffer = null
-      }
-      for (const event of events) {
-        if (event.type === 'assistant/chunk') {
-          const chunk = event.data?.chunk
-          if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-            if (buffer !== null && buffer.seq === event.seq - 1) buffer.text += chunk.text
-            else {
-              flush()
-              buffer = { seq: event.seq, time: event.time, text: chunk.text }
-            }
-            continue
-          }
-        }
-        flush()
-        const text = extractText(event)
-        if (text !== null && text.trim() !== '') {
-          messages.push({
-            seq: event.seq,
-            time: event.time,
-            role: event.type === 'user/message' ? 'user' : 'assistant',
-            text,
-          })
-        }
-      }
-      flush()
-      return messages
-    }
-
-    /** Session catalog display title. */
-    function sessionTitle(ctx, sessionId) {
-      const row = ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId]
-      return typeof row?.title === 'string' ? row.title : ''
-    }
-
     /** One plugin instance; set in apply() so helpers can read Host services. */
     let pluginCtx = null
 
@@ -249,49 +145,6 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Load one Session's messages through the public page surface,
-     * capped at MAX_MESSAGES_PER_SESSION. Uses bounded page requests (not the
-     * live follow stream, which never ends for an active Session and would
-     * hang the search forever).
-     */
-    async function loadSessionMessages(ctx, sessionId, signal, cap = MAX_MESSAGES_PER_SESSION) {
-      const remote = ctx.get('remote')
-      const seen = new Set()
-      const messages = []
-      let truncated = false
-      const pushRecords = (records) => {
-        for (const message of recordsToMessages(records)) {
-          if (seen.has(message.seq)) continue
-          seen.add(message.seq)
-          messages.push(message)
-        }
-      }
-      // Walk newest-first pages backwards until the cap fills or the log ends.
-      let beforeSeq
-      for (let pages = 0; messages.length < cap && pages < 20; pages++) {
-        const request = { address: { kind: 'session', sessionId }, maxMessages: cap }
-        if (beforeSeq !== undefined) request.beforeSeq = beforeSeq
-        const response = await remote.session.page(request, signal)
-        if (signal.aborted) break
-        // Browser RPC results arrive as { ok, value } envelopes; a failure
-        // envelope must surface, not silently read as zero records.
-        if (response && response.ok === false) {
-          throw new Error(response.error?.message ?? 'session page failed')
-        }
-        const page = response?.value ?? response
-        const before = messages.length
-        pushRecords(page.records)
-        truncated = page.hasMore === true
-        const seqs = (page.records ?? []).map(record => record?.event?.seq).filter(seq => Number.isSafeInteger(seq))
-        if (seqs.length === 0 || messages.length === before) break
-        beforeSeq = Math.min(...seqs)
-      }
-      messages.sort((a, b) => a.seq - b.seq)
-      return { title: sessionTitle(ctx, sessionId), messages, truncated }
-    }
-
-    /** Search service: candidate discovery + per-session indexing + local scan. */
-    /**
      * Search through the Host route (/session-search/query): candidate
      * discovery, history loading, and matching all run in-process on the
      * Host; only matched hits cross the wire. Optional progress callback
@@ -313,33 +166,6 @@ window.__ModuleLoader__.load({
       return body.value?.hits ?? []
     }
 
-    /** Expand-context cache: sessionId -> messages, loaded on demand (expand is
-     * rare, so one session's page load is cheap). */
-    const contextIndex = new Map()
-
-    async function loadContextMessages(ctx, sessionId, signal) {
-      if (contextIndex.has(sessionId)) return contextIndex.get(sessionId)
-      const entry = await loadSessionMessages(ctx, sessionId, signal)
-      contextIndex.set(sessionId, entry)
-      return entry
-    }
-
-    /** Message plus a bounded context window for inline expansion. */
-    async function readContextFor(sessionId, seq, radius) {
-      const entry = contextIndex.get(sessionId)
-      if (entry === undefined) return null
-      const position = entry.messages.findIndex(message => message.seq === seq)
-      if (position < 0) return null
-      const from = Math.max(0, position - radius)
-      const to = Math.min(entry.messages.length, position + radius + 1)
-      return {
-        target: entry.messages[position],
-        before: entry.messages.slice(from, position),
-        after: entry.messages.slice(position + 1, to),
-        truncated: entry.truncated,
-      }
-    }
-
     /** Panel controller shared by the shortcut and the component. */
     function createPanelController(ctx, store) {
       const setState = (patch) => store.set(prev => ({ ...prev, ...patch }))
@@ -351,7 +177,7 @@ window.__ModuleLoader__.load({
         inFlight = controller
         // Scope checkbox removed: search always spans all workspaces.
         const crossWorkspace = true
-        setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
+        setState({ query, status: 'loading', results: [], error: null, notice: null })
         try {
           const hits = await searchViaHost(query.trim(), crossWorkspace, controller.signal)
           inFlight = null
@@ -375,20 +201,6 @@ window.__ModuleLoader__.load({
         setState({ open: false })
       }
 
-      const expand = async (key) => {
-        setState({ expandedKey: key })
-        if (store.getSnapshot().contexts[key] !== undefined) return
-        const sessionId = key.split(':')[0]
-        const seq = Number(key.split(':')[1])
-        try {
-          const context = await readContextFor(sessionId, seq, 2)
-          setState(prev => ({ contexts: { ...prev.contexts, [key]: context } }))
-        } catch (error) {
-          // Context load failure leaves the row expanded without context.
-        }
-      }
-      const collapse = () => setState({ expandedKey: null })
-
       return {
         store,
         toggle: () => { store.getSnapshot().open ? closeSearch() : setState({ open: true }) },
@@ -396,8 +208,6 @@ window.__ModuleLoader__.load({
         setQuery: (query) => setState({ query }),
         setCrossWorkspace: (checked) => setState({ crossWorkspace: checked === true }),
         runSearch,
-        expand,
-        collapse,
         notice: (text) => setState({ notice: text }),
       }
     }
@@ -502,7 +312,7 @@ window.__ModuleLoader__.load({
 .ss-row { border: 1px solid var(--dsw-alias-border-l); border-radius: 9px; background: var(--dsw-alias-bg-layer-2); transition: border-color .15s ease, background .15s ease; }
 .ss-row + .ss-row { margin-top: 6px; }
 .ss-row:hover { border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, var(--dsw-alias-border-l)); background: var(--dsw-alias-interactive-bg-hover); }
-.ss-row-main { display: flex; align-items: baseline; gap: 8px; padding: 9px 11px; cursor: pointer; }
+.ss-row-main { display: flex; align-items: baseline; gap: 8px; padding: 9px 11px; }
 .ss-badge { flex: none; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-secondary); letter-spacing: .02em; }
 .ss-badge-user { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 20%, transparent); color: var(--dsw-alias-state-business-primary); }
 .ss-time { flex: none; font-size: 10.5px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
@@ -511,11 +321,6 @@ window.__ModuleLoader__.load({
 .ss-actions { display: flex; gap: 6px; padding: 0 11px 9px; }
 .ss-button { flex: none; font-size: 11px; padding: 4px 11px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
 .ss-button:hover { background: var(--dsw-alias-interactive-bg-hover); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, var(--dsw-alias-border-l)); }
-.ss-context { border-top: 1px dashed var(--dsw-alias-border-l); padding: 9px 11px; background: color-mix(in srgb, var(--dsw-alias-bg-page) 60%, transparent); }
-.ss-context-label { font-size: 9.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dsw-alias-label-tertiary); margin: 9px 0 3px; }
-.ss-context-label:first-child { margin-top: 0; }
-.ss-context-text { font-size: 12px; line-height: 1.65; color: var(--dsw-alias-label-secondary); white-space: pre-wrap; word-break: break-word; }
-.ss-context-target { border-left: 2px solid var(--dsw-alias-state-business-primary); padding: 1px 0 1px 10px; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 5%, transparent); border-radius: 0 6px 6px 0; }
 .ss-notice { padding: 6px 10px 2px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
 .ss-notice-top { margin: 0 0 8px; padding: 7px 11px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-page); border: 1px solid var(--dsw-alias-border-l); border-radius: 8px; }
 
@@ -539,7 +344,7 @@ window.__ModuleLoader__.load({
     )
 
     function SearchPanel(props) {
-      const { close, setQuery, setCrossWorkspace, runSearch, expand, collapse, jump, t } = props
+      const { close, setQuery, setCrossWorkspace, runSearch, jump, t } = props
       const state = useStoreValue(controller.store, s => s)
       const inputRef = React.useRef(null)
 
@@ -678,14 +483,9 @@ window.__ModuleLoader__.load({
                             h('span', { className: 'ss-group-count' }, String(results.length)),
                           ),
                         results.map((result) => {
-                          const expandedKey = `${sessionId}:${result.message.seq}`
-                          const expanded = state.expandedKey === expandedKey
-                          const context = expanded ? state.contexts[expandedKey] ?? null : null
-                          return h('div', { key: expandedKey, className: 'ss-row' },
-                            h('div', {
-                              className: 'ss-row-main',
-                              onClick: () => { expanded ? collapse() : expand(expandedKey) },
-                            },
+                          const rowKey = `${sessionId}:${result.message.seq}`
+                          return h('div', { key: rowKey, className: 'ss-row' },
+                            h('div', { className: 'ss-row-main' },
                               h('span', { className: `ss-badge ${result.message.role === 'user' ? 'ss-badge-user' : ''}` },
                                 result.message.role === 'user' ? t('roleUser') : t('roleAssistant')),
                               h('span', { className: 'ss-time' }, formatTime(result.message.time)),
@@ -694,37 +494,10 @@ window.__ModuleLoader__.load({
                             h('div', { className: 'ss-actions' },
                               h('button', {
                                 type: 'button', className: 'ss-button',
-                                onClick: () => { expanded ? collapse() : expand(expandedKey) },
-                              }, expanded ? t('collapse') : t('expand')),
-                              h('button', {
-                                type: 'button', className: 'ss-button',
                                 onClick: () => jump(sessionId, result.message),
                               }, t('jump')),
                             ),
-                            context === null ? null : h('div', { className: 'ss-context' },
-                              context.before.length > 0
-                                ? h('div', { key: 'before' },
-                                    h('div', { className: 'ss-context-label' }, t('contextBefore')),
-                                    context.before.map(message => h('div', { key: message.seq, className: 'ss-context-text' },
-                                      `[${message.role === 'user' ? t('roleUser') : t('roleAssistant')}] ${message.text}`)),
-                                  )
-                                : null,
-                              h('div', { key: 'target', className: 'ss-context-target' },
-                                h('div', { className: 'ss-context-label' },
-                                  `${context.target.role === 'user' ? t('roleUser') : t('roleAssistant')} · ${formatTime(context.target.time)}`),
-                                h('div', { className: 'ss-context-text' }, context.target.text),
-                              ),
-                              context.after.length > 0
-                                ? h('div', { key: 'after' },
-                                    h('div', { className: 'ss-context-label' }, t('contextAfter')),
-                                    context.after.map(message => h('div', { key: message.seq, className: 'ss-context-text' },
-                                      `[${message.role === 'user' ? t('roleUser') : t('roleAssistant')}] ${message.text}`)),
-                                  )
-                                : null,
-                             context.truncated ? h('div', { key: 'truncated', className: 'ss-notice' },
-                               t('indexLimited', { count: MAX_MESSAGES_PER_SESSION })) : null,
-                           ),
-                         )
+                          )
                        }),
                        )),
                      )
@@ -744,7 +517,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'shortcuts', 'uiWorkspace'],
       apply(ctx) {
         const store = createStore({
-          open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null, crossWorkspace: false, contexts: {},
+          open: false, query: '', status: 'idle', results: [], error: null, notice: null, crossWorkspace: false,
         })
         controller = createPanelController(ctx, store)
         pluginCtx = ctx
@@ -768,8 +541,6 @@ window.__ModuleLoader__.load({
           setQuery: controller.setQuery,
           setCrossWorkspace: controller.setCrossWorkspace,
           runSearch: controller.runSearch,
-          expand: controller.expand,
-          collapse: controller.collapse,
           jump,
           t: (key, params) => {
             const dict = dictionaries[ctx.locale?.getSnapshot?.()?.active ?? 'en'] ?? dictionaries.en
