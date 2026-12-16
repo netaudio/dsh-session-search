@@ -15,8 +15,11 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v14-20261216'
+    const PLUGIN_VERSION = 'v15-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
+    // Search pages are smaller than expansion pages: hits surface fast and
+    // expansion still gets its +-2 context window from the loaded entry.
+    const SEARCH_MESSAGES_PER_SESSION = 120
     const MAX_CANDIDATES = 40
     const FALLBACK_SESSION_LIMIT = 30
     const DEBOUNCE_MS = 250
@@ -219,7 +222,7 @@ window.__ModuleLoader__.load({
      * live follow stream, which never ends for an active Session and would
      * hang the search forever).
      */
-    async function loadSessionMessages(ctx, sessionId, signal) {
+    async function loadSessionMessages(ctx, sessionId, signal, cap = MAX_MESSAGES_PER_SESSION) {
       const remote = ctx.get('remote')
       const seen = new Set()
       const messages = []
@@ -233,8 +236,8 @@ window.__ModuleLoader__.load({
       }
       // Walk newest-first pages backwards until the cap fills or the log ends.
       let beforeSeq
-      for (let pages = 0; messages.length < MAX_MESSAGES_PER_SESSION && pages < 20; pages++) {
-        const request = { address: { kind: 'session', sessionId }, maxMessages: MAX_MESSAGES_PER_SESSION }
+      for (let pages = 0; messages.length < cap && pages < 20; pages++) {
+        const request = { address: { kind: 'session', sessionId }, maxMessages: cap }
         if (beforeSeq !== undefined) request.beforeSeq = beforeSeq
         const response = await remote.session.page(request, signal)
         if (signal.aborted) break
@@ -262,7 +265,7 @@ window.__ModuleLoader__.load({
       // results so overlapping searches don't overwrite each other.
       let generation = 0
 
-      async function search(query, signal, crossWorkspace) {
+      async function search(query, signal, crossWorkspace, onPartial) {
         const gen = ++generation
         const sessions = ctx.get('sessions')
         const ids = []
@@ -349,14 +352,15 @@ window.__ModuleLoader__.load({
           }
         }
         // Phase 2: load missing sessions in small batches so a burst of keystrokes
-        // cannot pile up dozens of concurrent streaming loads.
+        // cannot pile up dozens of concurrent streaming loads. Results publish
+        // progressively: the current session's hits appear first, others follow.
         if (missing.length > 0) onNotice?.(`gen=${gen} loading ${missing.length} session(s)…`)
         for (let i = 0; i < missing.length; i += LOAD_CONCURRENCY) {
           if (signal.aborted || gen !== generation) break
           const batch = missing.slice(i, i + LOAD_CONCURRENCY)
           await Promise.all(batch.map(async (sessionId) => {
             try {
-              const entry = await loadSessionMessages(ctx, sessionId, signal)
+              const entry = await loadSessionMessages(ctx, sessionId, signal, SEARCH_MESSAGES_PER_SESSION)
               if (gen !== generation) return
               index.set(sessionId, entry)
               collect(entry, sessionId)
@@ -367,6 +371,7 @@ window.__ModuleLoader__.load({
               }
             }
           }))
+          if (gen === generation && results.length > 0) onPartial?.(results)
         }
         results.sort((a, b) => b.message.time - a.message.time)
         return { ok: true, value: { items: ids, result: results, generation: gen, debug } }
@@ -407,7 +412,12 @@ window.__ModuleLoader__.load({
         const crossWorkspace = store.getSnapshot().crossWorkspace === true
         setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
         console.log('[session-search] runSearch start', query)
-        service.search(query, controller.signal, crossWorkspace).then((result) => {
+        service.search(query, controller.signal, crossWorkspace, (partial) => {
+          // Progressive: show hits as batches land instead of waiting for all.
+          if (service.getGeneration() !== gen + 1) return
+          inFlight = null
+          setState({ status: 'ready', results: partial, notice: null })
+        }).then((result) => {
           console.log('[session-search] search resolved', JSON.stringify(result?.value?.result?.length))
           // Only apply if this search is still the latest; a newer search overwrote us.
           // Compare the search's own generation (returned inside the result).
