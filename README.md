@@ -1,13 +1,12 @@
 # @local/dsh-session-search
 
-Search message content across all sessions in the Web UI: full-text hits with highlighted snippets, inline context expansion, and one-click jump to the message.
+Search message content across all sessions in the Web UI: full-text hits with highlighted snippets, and one-click jump that lands precisely on the message.
 
 ## Features
 
 - **Shortcut panel**: Web default `Cmd/Ctrl+Alt+F` (Linux browsers `Ctrl+Shift+.`, Desktop `Cmd/Ctrl+Shift+F`); rebindable in Settings → Shortcuts
 - **Full-text search**: case-insensitive, whitespace-flexible matching; hits show the session title plus a highlighted snippet
-- **Inline expansion**: click "Expand" to see the hit message and its ±2 context messages
-- **Jump to message**: smooth scroll and highlight in the current session; switches the main view for other sessions first
+- **Jump to message**: locates the exact message — the Host reconstructs each message's rendered node key so the client matches it precisely, and drives the app's own history loader (`session.loadThrough`) to page older messages in before scrolling; switches the main view first for other sessions
 - **Search scope**: sessions across all registered workspaces (opt-in checkbox "Search all workspaces" controls cross-workspace scope)
 
 ## Architecture
@@ -23,8 +22,8 @@ Browser panel ──fetch──> Host route /session-search/query
                             └─ local matchQuery()           only the matched few KB cross the wire
 ```
 
-- **Host half** (`index.js`): registers the `GET /session-search/query` route; depends on the `webServer`, `sessionController`, `workspaceRegistry` Host services; search, loading, and matching all run in-process
-- **Client half** (`client.js`): React panel (`shell.overlay` slot) plus shortcut registration; `fetch` calls the Host route to render hits; context expansion loads on demand via the `remote.session.page` RPC and caches locally
+- **Host half** (`index.js`): registers the `GET /session-search/query` route; depends on the `webServer`, `sessionController`, `workspaceRegistry` Host services; search, loading, and matching all run in-process, and each hit carries a reconstructed `nodeKey` (mirroring the client's `conversationContextKey`) so the browser can locate the exact message node
+- **Client half** (`client.js`): React panel (`shell.overlay` slot) plus shortcut registration; `fetch` calls the Host route to render hits; jumping first calls `sessions.binding(id).session.loadThrough(seq)` to page the hit's history into the turn-aware Chat view, matches the node by its exact `nodeKey` (with a Markdown-normalized text fallback), reveals any `hidden="until-found"` row, then scrolls it into view
 - **Degradation**: when the Host full-text index is unavailable (deployment config `openAt "never"`), the Host half enumerates every workspace's sessions as candidates as a fallback
 
 ## Installation
@@ -49,9 +48,8 @@ systemctl --user restart dsh-web.service   # or the service for the target profi
 
 1. Open the Web GUI, press the shortcut to open the search panel
 2. Type a keyword and press Enter — hits appear with highlighted snippets
-3. Click "Expand" — the context (before/center/after) displays correctly
-4. Click "Jump to message" — the current session scrolls to the message; other sessions switch first
-5. Check "Search all workspaces" and search a cross-workspace keyword — hits from other workspaces appear
+3. Click "Jump to message" — the current session pages history and scrolls to the exact message; other sessions switch first
+4. Check "Search all workspaces" and search a cross-workspace keyword — hits from other workspaces appear
 
 ## Layout
 

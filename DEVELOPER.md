@@ -54,6 +54,12 @@ DSH 消息事件两种形状（`extractText` 都要兼容）：
 
 Host `sessionController.events()` 返回 `{ cursor, records, hasMore }`，records 是 `{ type: 'event', event: {...} }`；浏览器 RPC 返回 `{ ok, value }` 信封。
 
+**跳转定位用的节点 key**：渲染层 `data-chat-node-key = conversationContextKey(kind, id) = \`${kind.length}:${kind}${id}\``（见 `dsh-client-ui-conversation/contract/conversation.ts`）。kind 来自 chat 节点定义：user→`input-message`（`id = event.data.id`）、assistant→`assistant-step`（`id = \`${data.turn}:${data.step}\``）。Host `index.js` 据此还原 `nodeKey` 随命中返回。注意：Chat 视图按轮次**懒加载**历史，命中若超出已加载窗口，节点根本不在 DOM 里——Client 必须先 `sessions.binding(id).session.loadThrough(seq)` 翻页，不能只靠轮询 DOM。
+
+### 2.5 展开原文功能（已移除）
+
+早期"展开原文"依赖 `remote.session.page` RPC 按需拉上下文，但该路径在服务端授权/seq 窗口下不稳定、常年失效，已整体删除；现在只保留"跳转到该消息"（见上）。不要再往这个方向加功能。
+
 ## 3. 打包
 
 ```bash
@@ -103,5 +109,5 @@ npx -p @deepseek-ai/dsh dsh plugin --profile web add ./dsh-session-search-1.0.0.
 | `cannot get property "X" without inject` | inject 缺服务名/命名空间 | 补 inject 声明，重启 |
 | 搜索永远空 | RPC 信封未解包 / 索引禁用 | 解包 `response.value`；Host 枚举兜底 |
 | 展开无内容 | 上下文 seq 不在加载窗口 / RPC 授权拒绝 | 扩大 cap；Host 路由替代 RPC |
-| 跳转失败 | 节点 key 是业务消息 id 不是 seq | 用 messageId 精确匹配 + 文本回退 |
+| 跳转只切会话、定位不到消息 | Chat 视图按轮次懒加载历史，命中节点未挂载；或节点 key 还原错误 | Host 端用 `conversationContextKey` 还原 `nodeKey`（user←`data.id`、assistant←`data.turn:data.step`，见 `index.js`）；Client 端跳转先调 `sessions.binding(id).session.loadThrough(seq)` 翻页到位，再按 `nodeKey` 精确匹配 + Markdown 归一化文本回退，并揭示 `hidden="until-found"` 行后滚动 |
 | 改了没生效 | HMR 不覆盖 Host 半边 | 重启 profile 服务 |

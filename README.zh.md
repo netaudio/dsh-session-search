@@ -1,13 +1,12 @@
 # @local/dsh-session-search
 
-Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘要、内联展开上下文、一键跳转消息。
+Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘要，一键精准定位到消息。
 
 ## 功能
 
 - **快捷键打开面板**：Web 默认 `Cmd/Ctrl+Alt+F`（Linux 浏览器 `Ctrl+Shift+.`，桌面 `Cmd/Ctrl+Shift+F`），可在设置→快捷键中重绑
 - **全文搜索**：大小写不敏感、空格容错匹配；命中显示会话标题 + 高亮摘要
-- **内联展开**：点「展开原文」看命中消息及其 ±2 条上下文
-- **跳转消息**：当前会话平滑滚动并高亮；其他会话切换主视图后跳转
+- **跳转消息**：精确定位到目标消息——Host 端还原每条消息渲染时的节点 key，Client 端据此精确匹配；对未加载的旧消息先调用应用自带的历史加载器（`session.loadThrough`）翻页到位再滚动；其他会话切换主视图后跳转
 - **搜索范围**：所有注册工作区的会话（opt-in 复选框「搜索所有工作区」控制是否跨工作区）
 
 ## 架构
@@ -23,8 +22,8 @@ Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘�
                         └─ 本地匹配 matchQuery()      只回传命中的几 KB
 ```
 
-- **Host 半边**（`index.js`）：注册 `GET /session-search/query` 路由；依赖 `webServer`、`sessionController`、`workspaceRegistry` 三个 Host 服务；搜索、加载、匹配全部在进程内完成
-- **Client 半边**（`client.js`）：React 面板（`shell.overlay` 槽位）+ 快捷键注册；`fetch` 调用 Host 路由渲染命中；展开上下文按需 `remote.session.page` RPC 加载并本地缓存
+- **Host 半边**（`index.js`）：注册 `GET /session-search/query` 路由；依赖 `webServer`、`sessionController`、`workspaceRegistry` 三个 Host 服务；搜索、加载、匹配全部在进程内完成，并随命中返回还原出的 `nodeKey`（对齐客户端的 `conversationContextKey`），供浏览器精确定位消息节点
+- **Client 半边**（`client.js`）：React 面板（`shell.overlay` 槽位）+ 快捷键注册；`fetch` 调用 Host 路由渲染命中；跳转时先调用 `sessions.binding(id).session.loadThrough(seq)` 把命中处的历史翻进按轮次懒加载的 Chat 视图，再按精确 `nodeKey`（配合 Markdown 归一化的文本回退）匹配节点、揭示 `hidden="until-found"` 行后滚动到位
 - **降级**：Host 全文索引不可用时（部署配置 `openAt "never"`），Host 半边枚举全部工作区会话作为候选兜底
 
 ## 安装
@@ -49,9 +48,8 @@ systemctl --user restart dsh-web.service   # 或对应 profile 的服务
 
 1. 打开 Web GUI，按快捷键打开搜索面板
 2. 输入关键词回车——命中应带高亮摘要出现
-3. 点「展开原文」——上下文（前/中/后）正常显示
-4. 点「跳转到该消息」——当前会话滚动定位；其他会话切换后定位
-5. 勾选「搜索所有工作区」搜跨工作区关键词——其他工作区命中出现
+3. 点「跳转到该消息」——当前会话翻页历史并精确定位；其他会话切换后定位
+4. 勾选「搜索所有工作区」搜跨工作区关键词——其他工作区命中出现
 
 ## 目录
 
