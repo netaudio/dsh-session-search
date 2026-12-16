@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "会话内容搜索",
+    "description": "在所有会话中全文搜索消息内容：命中的消息带高亮片段，可展开原文与上下文，并一键跳转到该消息。首次搜索后建立本地索引，重复搜索即时返回。Web 默认快捷键 Cmd/Ctrl+Alt+F（Linux 浏览器为 Ctrl+Shift+.，桌面端为 Cmd/Ctrl+Shift+F），可在快捷键设置中修改。",
+    "detail": "docs/DETAIL.md"
+  }
+}

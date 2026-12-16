@@ -1,0 +1,3 @@
+- insert:
+    - id: session-search
+      name: '@local/dsh-session-search'
