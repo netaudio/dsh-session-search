@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'sessionSearch'
-    const PLUGIN_VERSION = 'v16-20261216'
+    const PLUGIN_VERSION = 'v19-20261216'
     const MAX_MESSAGES_PER_SESSION = 300
     // Search pages are smaller than expansion pages: hits surface fast and
     // expansion still gets its +-2 context window from the loaded entry.
@@ -259,209 +259,102 @@ window.__ModuleLoader__.load({
     }
 
     /** Search service: candidate discovery + per-session indexing + local scan. */
-    function createSearchService(ctx, onNotice) {
-      const index = new Map()
-      // Generation counter: each search call bumps it; stale callers skip their
-      // results so overlapping searches don't overwrite each other.
-      let generation = 0
-
-      async function search(query, signal, crossWorkspace, onPartial) {
-        const gen = ++generation
-        const sessions = ctx.get('sessions')
-        const ids = []
-        let hostSearchFailed = false
-        // Host search runs concurrently with everything below: the current
-        // session's hits must never wait for the RPC round-trip.
-        const hostSearchPromise = (async () => {
-          try {
-            const result = await Promise.race([
-              sessions.search(query, signal),
-              new Promise((resolve) => window.setTimeout(() => resolve(undefined), 8000)),
-            ])
-            if (result?.ok && result.value) {
-              for (const item of result.value.items) if (!ids.includes(item.sessionId)) ids.push(item.sessionId)
-            }
-          } catch (error) {
-            if (!isAbortError(error)) hostSearchFailed = true
-          }
-        })()
-        // Cross-workspace candidates (opt-in): every registered Workspace's
-        // sessionIds, so search covers sessions from all workspaces.
-        if (crossWorkspace) {
-          try {
-            const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
-            for (const workspace of workspaces) {
-              for (const sessionId of workspace.sessionIds ?? []) {
-                if (!ids.includes(sessionId)) ids.push(sessionId)
-              }
-            }
-          } catch (error) {
-            console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
-          }
-        }
-        const current = currentSessionId(ctx)
-        if (current !== null && !ids.includes(current)) ids.unshift(current)
-        onNotice?.(`gen=${gen} candidates=${ids.length} scanning local…`)
-        const results = []
-        const debug = { ids, hostSearchFailed, loaded: {} }
-        const collect = (entry, sessionId) => {
-          debug.loaded[sessionId] = entry.messages.length
-          for (const message of entry.messages) {
-            if (gen !== generation) return false
-            const hit = matchQuery(message.text, query)
-            if (hit === null) continue
-            results.push({ sessionId, title: entry.title, truncated: entry.truncated, message, pos: hit.pos, len: hit.len })
-          }
-          return true
-        }
-        // Phase 1: sessions already in the local index (usually the current
-        // one, which the conversation UI has already loaded) — instant.
-        const missing = []
-        for (const sessionId of ids) {
-          if (signal.aborted || gen !== generation) {
-            hostSearchPromise.catch(() => {})
-            return { ok: true, value: { items: ids, result: results, generation: gen } }
-          }
-          const entry = index.get(sessionId)
-          if (entry === undefined) missing.push(sessionId)
-          else if (!collect(entry, sessionId)) {
-            hostSearchPromise.catch(() => {})
-            return { ok: true, value: { items: ids, result: results, generation: gen } }
-          }
-        }
-        // Merge host search candidates (arrived while phase 1 ran).
-        await hostSearchPromise.catch(() => {})
-        if (signal.aborted || gen !== generation) {
-          return { ok: true, value: { items: ids, result: results, generation: gen } }
-        }
-        for (const sessionId of ids) {
-          if (index.get(sessionId) === undefined && !missing.includes(sessionId)) missing.push(sessionId)
-        }
-        if (hostSearchFailed) {
-          // Resilience: scan every visible Session's cached index directly.
-          const byId = sessions.list?.getSnapshot?.()?.byId ?? {}
-          const visible = Object.values(byId)
-            .filter(row => row.header?.origin !== 'subagent' && row.header?.origin !== 'side')
-            .map(row => row.id)
-          for (const id of visible.slice(0, FALLBACK_SESSION_LIMIT)) if (!ids.includes(id) && !missing.includes(id)) missing.push(id)
-          if (crossWorkspace) {
-            try {
-              const workspaces = ctx.get('workspaces')?.list?.getSnapshot?.()?.items ?? []
-              for (const workspace of workspaces) {
-                for (const sessionId of workspace.sessionIds ?? []) {
-                  if (!ids.includes(sessionId) && !missing.includes(sessionId)) missing.push(sessionId)
-                }
-              }
-            } catch (error) {
-              console.warn('[session-search] workspace enumeration failed:', error?.message ?? error)
-            }
-          }
-        }
-        if (ids.length > MAX_CANDIDATES) ids.length = MAX_CANDIDATES
-        // Phase 2: load missing sessions in small batches; results publish
-        // progressively: the current session's hits appear first, others follow.
-        if (missing.length > 0) onNotice?.(`gen=${gen} loading ${missing.length} session(s)…`)
-        for (let i = 0; i < missing.length; i += LOAD_CONCURRENCY) {
-          if (signal.aborted || gen !== generation) break
-          const batch = missing.slice(i, i + LOAD_CONCURRENCY)
-          await Promise.all(batch.map(async (sessionId) => {
-            try {
-              const entry = await loadSessionMessages(ctx, sessionId, signal, SEARCH_MESSAGES_PER_SESSION)
-              if (gen !== generation) return
-              index.set(sessionId, entry)
-              collect(entry, sessionId)
-            } catch (error) {
-              if (!isAbortError(error)) {
-                console.warn('[session-search] load failed:', sessionId, error?.message ?? error)
-                debug.loaded[sessionId] = `ERR: ${error?.message ?? String(error)}`.slice(0, 120)
-              }
-            }
-          }))
-          if (gen === generation && results.length > 0) onPartial?.(results)
-        }
-        results.sort((a, b) => b.message.time - a.message.time)
-        return { ok: true, value: { items: ids, result: results, generation: gen, debug } }
+    /**
+     * Search through the Host route (/session-search/query): candidate
+     * discovery, history loading, and matching all run in-process on the
+     * Host; only matched hits cross the wire. Optional progress callback
+     * receives nothing here (one round-trip), kept for interface stability.
+     */
+    async function searchViaHost(query, crossWorkspace, signal, onPartial) {
+      const url = new URL('/session-search/query', window.location.origin)
+      url.searchParams.set('query', query)
+      if (crossWorkspace === true) url.searchParams.set('cross', '1')
+      const response = await fetch(url, { signal, headers: { accept: 'application/json' } })
+      if (!response.ok) {
+        throw new Error(`search failed: HTTP ${response.status}`)
       }
-
-      /** Message plus a bounded context window for inline expansion. */
-      function readContext(sessionId, seq, radius) {
-        const entry = index.get(sessionId)
-        if (entry === undefined) return null
-        const position = entry.messages.findIndex(message => message.seq === seq)
-        if (position < 0) return null
-        const from = Math.max(0, position - radius)
-        const to = Math.min(entry.messages.length, position + radius + 1)
-        return {
-          target: entry.messages[position],
-          before: entry.messages.slice(from, position),
-          after: entry.messages.slice(position + 1, to),
-          truncated: entry.truncated,
-        }
+      const body = await response.json()
+      if (!body?.ok) {
+        throw new Error(body?.error?.message ?? 'search failed')
       }
+      onPartial?.(body.value?.hits ?? [])
+      return body.value?.hits ?? []
+    }
 
-      return { search, readContext, index, getGeneration: () => generation }
+    /** Expand-context cache: sessionId -> messages, loaded on demand (expand is
+     * rare, so one session's page load is cheap). */
+    const contextIndex = new Map()
+
+    async function loadContextMessages(ctx, sessionId, signal) {
+      if (contextIndex.has(sessionId)) return contextIndex.get(sessionId)
+      const entry = await loadSessionMessages(ctx, sessionId, signal)
+      contextIndex.set(sessionId, entry)
+      return entry
+    }
+
+    /** Message plus a bounded context window for inline expansion. */
+    async function readContextFor(sessionId, seq, radius) {
+      const entry = contextIndex.get(sessionId)
+      if (entry === undefined) return null
+      const position = entry.messages.findIndex(message => message.seq === seq)
+      if (position < 0) return null
+      const from = Math.max(0, position - radius)
+      const to = Math.min(entry.messages.length, position + radius + 1)
+      return {
+        target: entry.messages[position],
+        before: entry.messages.slice(from, position),
+        after: entry.messages.slice(position + 1, to),
+        truncated: entry.truncated,
+      }
     }
 
     /** Panel controller shared by the shortcut and the component. */
-    function createPanelController(service, store) {
+    function createPanelController(ctx, store) {
       const setState = (patch) => store.set(prev => ({ ...prev, ...patch }))
       let inFlight = null
 
-      const runSearch = (query) => {
-        try {
+      const runSearch = async (query) => {
         if (inFlight !== null) inFlight.abort()
         const controller = new AbortController()
         inFlight = controller
-        // Generation at call time; search() bumps it by one, so a still-current
-        // search reports gen+1. Anything higher means a newer search took over.
-        const gen = service.getGeneration()
         const crossWorkspace = store.getSnapshot().crossWorkspace === true
         setState({ query, status: 'loading', results: [], expandedKey: null, error: null, notice: null })
-        console.log('[session-search] runSearch start', query)
-        service.search(query, controller.signal, crossWorkspace, (partial) => {
-          // Progressive: show hits as batches land instead of waiting for all.
-          if (service.getGeneration() !== gen + 1) return
+        try {
+          const hits = await searchViaHost(query.trim(), crossWorkspace, controller.signal)
           inFlight = null
-          setState({ status: 'ready', results: partial, notice: null })
-        }).then((result) => {
-          console.log('[session-search] search resolved', JSON.stringify(result?.value?.result?.length))
-          // Only apply if this search is still the latest; a newer search overwrote us.
-          // Compare the search's own generation (returned inside the result).
-          if (!result?.ok || result.value.generation !== gen + 1) {
-            console.log('[session-search] stale result dropped, gen', gen + 1, 'vs', service.getGeneration())
+          if (hits.length === 0) {
+            // Surface why: host search ran but nothing matched.
+            setState({ status: 'ready', results: [], notice: '搜索已返回，但无匹配（Host 索引可能未就绪）' })
             return
           }
+          setState({ status: 'ready', results: hits, notice: null })
+        } catch (error) {
           inFlight = null
-          if (result.value.result.length === 0) {
-            // TEMPORARY diagnostics: surface why nothing matched.
-            const d = result.value.debug ?? {}
-            const loaded = Object.entries(d.loaded ?? {})
-              .map(([id, n]) => `${id.slice(0, 8)}:${n}`).join(' ')
-            setState({
-              status: 'ready',
-              results: [],
-              notice: `[debug] ids=${JSON.stringify((d.ids ?? []).map(id => id.slice(0, 8)))} hostFailed=${d.hostSearchFailed} loaded=[${loaded}]`,
-            })
-            return
+          if (!isAbortError(error)) {
+            setState({ status: 'error', error: error?.message ?? String(error) })
           }
-          setState({ status: 'ready', results: result.value.result, notice: null })
-        }).catch((error) => {
-          console.log('[session-search] search rejected:', error?.message ?? error)
-          if (service.getGeneration() !== gen + 1 || isAbortError(error)) return
-          inFlight = null
-          setState({ status: 'error', error: error?.message ?? String(error) })
-        })
-      } catch (error) {
-        console.log('[session-search] runSearch threw:', error?.message ?? error)
-        setState({ status: 'error', error: error?.message ?? String(error) })
+        }
       }
-    }
 
       const closeSearch = () => {
         if (inFlight !== null) inFlight.abort()
         inFlight = null
         setState({ open: false })
       }
+
+      const expand = async (key) => {
+        setState({ expandedKey: key })
+        if (store.getSnapshot().contexts[key] !== undefined) return
+        const sessionId = key.split(':')[0]
+        const seq = Number(key.split(':')[1])
+        try {
+          const context = await readContextFor(sessionId, seq, 2)
+          setState(prev => ({ contexts: { ...prev.contexts, [key]: context } }))
+        } catch (error) {
+          // Context load failure leaves the row expanded without context.
+        }
+      }
+      const collapse = () => setState({ expandedKey: null })
 
       return {
         store,
@@ -470,8 +363,8 @@ window.__ModuleLoader__.load({
         setQuery: (query) => setState({ query }),
         setCrossWorkspace: (checked) => setState({ crossWorkspace: checked === true }),
         runSearch,
-        expand: (key) => setState({ expandedKey: key }),
-        collapse: () => setState({ expandedKey: null }),
+        expand,
+        collapse,
         notice: (text) => setState({ notice: text }),
       }
     }
@@ -568,7 +461,7 @@ window.__ModuleLoader__.load({
 `
 
     function SearchPanel(props) {
-      const { close, setQuery, setCrossWorkspace, runSearch, expand, collapse, jump, readContext, t } = props
+      const { close, setQuery, setCrossWorkspace, runSearch, expand, collapse, jump, t } = props
       const state = useStoreValue(controller.store, s => s)
       const inputRef = React.useRef(null)
 
@@ -659,7 +552,7 @@ window.__ModuleLoader__.load({
                         results.map((result) => {
                           const expandedKey = `${sessionId}:${result.message.seq}`
                           const expanded = state.expandedKey === expandedKey
-                          const context = expanded ? readContext(sessionId, result.message.seq, 2) : null
+                          const context = expanded ? state.contexts[expandedKey] ?? null : null
                           return h('div', { key: expandedKey, className: 'ss-row' },
                             h('div', {
                               className: 'ss-row-main',
@@ -714,13 +607,12 @@ window.__ModuleLoader__.load({
     let controller = null
 
     return {
-      inject: ['slots', 'sessions', 'locale', 'shortcuts', 'remote', 'remote.session', 'workspaces'],
+      inject: ['slots', 'locale', 'shortcuts', 'uiWorkspace'],
       apply(ctx) {
         const store = createStore({
-          open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null, crossWorkspace: false,
+          open: false, query: '', status: 'idle', results: [], expandedKey: null, error: null, notice: null, crossWorkspace: false, contexts: {},
         })
-        const service = createSearchService(ctx, (text) => { store.set(prev => ({ ...prev, notice: text })) })
-        controller = createPanelController(service, store)
+        controller = createPanelController(ctx, store)
 
         const jump = (sessionId, message) => {
           const current = currentSessionId(ctx)
@@ -744,7 +636,6 @@ window.__ModuleLoader__.load({
           expand: controller.expand,
           collapse: controller.collapse,
           jump,
-          readContext: (sessionId, seq) => service.readContext(sessionId, seq, 2),
           t: (key, params) => {
             const dict = dictionaries[ctx.locale?.getSnapshot?.()?.active ?? 'en'] ?? dictionaries.en
             let text = dict[key] ?? dictionaries.en[key] ?? key
