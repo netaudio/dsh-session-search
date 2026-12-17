@@ -1,5 +1,7 @@
 # @netaudio/dsh-session-search
 
+[English](./README.md) · **简体中文**
+
 Web 端会话内容搜索：跨会话全文检索消息内容，命中高亮摘要，一键精准定位到消息。
 
 ## 功能

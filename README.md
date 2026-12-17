@@ -1,5 +1,7 @@
 # @netaudio/dsh-session-search
 
+[简体中文](./README.zh.md) · **English**
+
 Search message content across all sessions in the Web UI: full-text hits with highlighted snippets, and one-click jump that lands precisely on the message.
 
 ## Features
